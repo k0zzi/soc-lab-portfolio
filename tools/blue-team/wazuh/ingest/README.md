@@ -62,13 +62,13 @@ sudo systemctl restart filebeat
 ```
 
 3. Check: a new alert that has `data.win.eventdata.hashes` also has `ioc_hash.sha256`, and the
-   `ioc-hash-health` monitor stays quiet.
+   `hash-fields-missing` monitor stays quiet.
 
 ## After a Wazuh upgrade
 
 The upgrade guides of the Wazuh versions checked (4.3 to 4.9) extract the Filebeat module again, which replaces
 `pipeline.json`; the guide of the running version was not read. Repeat step 2 after every upgrade. The
-`ioc-hash-health` monitor triggers when alerts carry `hashes` but no `ioc_hash.sha256`, i.e. when the hook is gone.
+`hash-fields-missing` monitor triggers when alerts carry `hashes` but no `ioc_hash.sha256`, i.e. when the hook is gone.
 
 ## Known limits
 

@@ -1,11 +1,11 @@
 {
-  "name": "filebeat-index-rejects",
+  "name": "feed-file-unconfigured",
   "type": "monitor",
   "monitor_type": "query_level_monitor",
   "enabled": true,
   "schedule": {
     "period": {
-      "interval": 5,
+      "interval": 60,
       "unit": "MINUTES"
     }
   },
@@ -22,17 +22,31 @@
               "filter": [
                 {
                   "term": {
-                    "rule.id": "100350"
+                    "rule.id": "100313"
                   }
                 },
                 {
                   "range": {
                     "timestamp": {
-                      "gte": "now-10m"
+                      "gte": "now-70m"
                     }
                   }
                 }
               ]
+            }
+          },
+          "aggregations": {
+            "files": {
+              "terms": {
+                "field": "data.unconfigured_feeds",
+                "size": 20
+              }
+            },
+            "sources": {
+              "terms": {
+                "field": "data.source",
+                "size": 20
+              }
             }
           }
         }
@@ -42,8 +56,8 @@
   "triggers": [
     {
       "query_level_trigger": {
-        "name": "Filebeat Rejected Events",
-        "severity": "2",
+        "name": "New unconfigured feed file",
+        "severity": "3",
         "condition": {
           "script": {
             "source": "ctx.results[0].hits.total.value > 0",
@@ -55,7 +69,7 @@
             "name": "telegram notify",
             "destination_id": "<NOTIFICATION_CHANNEL_ID>",
             "message_template": {
-              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nSeverity: {{ctx.trigger.severity}}\\nPeriod end: {{ctx.periodEnd}}\\nFilebeat reported that the indexer rejected one or more events in the last 10 minutes (rule 100350). See /var/log/filebeat/filebeat and the full_log of the 100350 alert on the Wazuh manager.\"\n}",
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🟡 <b>SOC Infrastructure WARNING</b>\\n<b>New unconfigured feed file found</b>\\n<b>Component:</b> Wazuh manager (ioc_feed_sync)\\n\\nFile: {{#ctx.results.0.aggregations.files.buckets}}{{key}} {{/ctx.results.0.aggregations.files.buckets}}\\nThe feed offers this file but no sync source reads it, so its indicators are not checked.\\n\\n<b>Fix:</b> add it to /etc/ioc-feed-sync/ioc-feed-sync.conf with a wodle, or leave it out on purpose (rule 100313).\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
               "lang": "mustache"
             },
             "throttle_enabled": true,

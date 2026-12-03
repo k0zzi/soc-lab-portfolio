@@ -1,5 +1,5 @@
 {
-  "name": "ioc-sync-failure",
+  "name": "feed-list-update-failed",
   "type": "monitor",
   "monitor_type": "query_level_monitor",
   "enabled": true,
@@ -114,7 +114,7 @@
   "triggers": [
     {
       "query_level_trigger": {
-        "name": "IOC Sync Failed",
+        "name": "Feed list update failed",
         "severity": "2",
         "condition": {
           "script": {
@@ -127,7 +127,7 @@
             "name": "telegram notify",
             "destination_id": "<NOTIFICATION_CHANNEL_ID>",
             "message_template": {
-              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nSeverity: {{ctx.trigger.severity}}\\nPeriod end: {{ctx.periodEnd}}\\nIOC feed sync failed for source(s): {{#ctx.results.0.aggregations.by_source.buckets}}{{key}} {{/ctx.results.0.aggregations.by_source.buckets}}\\nNo later success (rule 100311) for that source in the last 30 minutes. The reason is in full_log of the 100312 alert (data.source) on the Wazuh manager.\"\n}",
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🔴 <b>SOC Infrastructure ALERT</b>\\n<b>Threat feed list update failed</b>\\n<b>Component:</b> Wazuh manager (ioc_feed_sync)\\n\\nSource: {{#ctx.results.0.aggregations.by_source.buckets}}{{key}} {{/ctx.results.0.aggregations.by_source.buckets}}\\nWazuh keeps using the old list, which may be out of date.\\n\\n<b>Check:</b> the \\\"IOC feed sync FAILED\\\" alert (rule 100312) in Wazuh shows why.\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
               "lang": "mustache"
             },
             "throttle_enabled": true,

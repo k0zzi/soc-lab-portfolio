@@ -1,5 +1,5 @@
 {
-  "name": "ioc-hash-health",
+  "name": "hash-fields-missing",
   "type": "monitor",
   "monitor_type": "query_level_monitor",
   "enabled": true,
@@ -50,7 +50,7 @@
   "triggers": [
     {
       "query_level_trigger": {
-        "name": "ioc_hash_missing",
+        "name": "Hash fields missing",
         "severity": "2",
         "condition": {
           "script": {
@@ -58,7 +58,25 @@
             "lang": "painless"
           }
         },
-        "actions": []
+        "actions": [
+          {
+            "name": "telegram notify",
+            "destination_id": "<NOTIFICATION_CHANNEL_ID>",
+            "message_template": {
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🔴 <b>SOC Infrastructure ALERT</b>\\n<b>Hash matching is not working</b>\\n<b>Component:</b> Wazuh indexer (ioc-hash-normalize pipeline)\\n\\nAlerts with file hashes arrived in the last 30 minutes without the ioc_hash fields, so they are not checked against the MISP hash list.\\n\\n<b>Check:</b> is the pipeline processor still in the Filebeat module file? (it is overwritten by a Wazuh upgrade; see the ingest README)\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
+              "lang": "mustache"
+            },
+            "throttle_enabled": true,
+            "subject_template": {
+              "source": "Alerting Notification action",
+              "lang": "mustache"
+            },
+            "throttle": {
+              "value": 60,
+              "unit": "MINUTES"
+            }
+          }
+        ]
       }
     }
   ]

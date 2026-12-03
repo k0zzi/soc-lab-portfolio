@@ -1,11 +1,11 @@
 {
-  "name": "ioc-feed-unconfigured",
+  "name": "alerts-not-saved",
   "type": "monitor",
   "monitor_type": "query_level_monitor",
   "enabled": true,
   "schedule": {
     "period": {
-      "interval": 60,
+      "interval": 5,
       "unit": "MINUTES"
     }
   },
@@ -22,31 +22,17 @@
               "filter": [
                 {
                   "term": {
-                    "rule.id": "100313"
+                    "rule.id": "100350"
                   }
                 },
                 {
                   "range": {
                     "timestamp": {
-                      "gte": "now-70m"
+                      "gte": "now-10m"
                     }
                   }
                 }
               ]
-            }
-          },
-          "aggregations": {
-            "files": {
-              "terms": {
-                "field": "data.unconfigured_feeds",
-                "size": 20
-              }
-            },
-            "sources": {
-              "terms": {
-                "field": "data.source",
-                "size": 20
-              }
             }
           }
         }
@@ -56,8 +42,8 @@
   "triggers": [
     {
       "query_level_trigger": {
-        "name": "IOC Feed Unconfigured",
-        "severity": "3",
+        "name": "Wazuh alerts not saved",
+        "severity": "2",
         "condition": {
           "script": {
             "source": "ctx.results[0].hits.total.value > 0",
@@ -69,7 +55,7 @@
             "name": "telegram notify",
             "destination_id": "<NOTIFICATION_CHANNEL_ID>",
             "message_template": {
-              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nPeriod end: {{ctx.periodEnd}}\\nThe threat feed lists file(s) that no IOC feed sync source reads: {{#ctx.results.0.aggregations.files.buckets}}{{key}} {{/ctx.results.0.aggregations.files.buckets}}\\nAdd a [source:...] section and a wodle for each, or leave it out on purpose. Rule 100313 on the Wazuh manager.\"\n}",
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🔴 <b>SOC Infrastructure ALERT</b>\\n<b>Some Wazuh alerts were not saved</b>\\n<b>Component:</b> Filebeat → Wazuh indexer\\n\\nThe indexer rejected one or more alerts in the last 10 minutes. They are missing from the dashboard and from every monitor.\\n\\n<b>Check:</b> the rule 100350 alert in Wazuh and /var/log/filebeat/filebeat on the Wazuh manager.\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
               "lang": "mustache"
             },
             "throttle_enabled": true,

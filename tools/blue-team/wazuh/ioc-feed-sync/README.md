@@ -68,8 +68,8 @@ Wazuh Alerting monitors (ti-match-*, one alert per indicator)  -->  Shuffle aler
   `rank` orders the primary match: MISP tier 1 = 1, other sources = 2 (default), MISP tier 2 = 3.
 - **Files nobody reads**: when `index.json` lists a full-scope file of a watched kind that no configured source
   reads (a new part, for example), the run stays OK but reports the files in `unconfigured_feeds`; rule 100313 and
-  the monitor `ioc-feed-unconfigured` turn that into a notification.
-- **Health per source**: the status line carries `source`; rule 100312 (failure) and the monitor `ioc-sync-failure`
+  the monitor `feed-file-unconfigured` turn that into a notification.
+- **Health per source**: the status line carries `source`; rule 100312 (failure) and the monitor `feed-list-update-failed`
   report the failing source(s) by name.
 
 ## Matching across sources
@@ -141,7 +141,7 @@ MISP tier 2 alone stays in Wazuh. The rules live in `../local_rules/local_rules.
   indicator (see [`../../shuffle/ioc-alert-reader/`](../../shuffle/ioc-alert-reader/)). The earlier per-match
   domain workflow (`sourceRef` = Wazuh alert id, one TheHive alert per match) and the per-match IPv4 workflow were
   switched off on 26 Oct 2026; their `<integration>` blocks are disabled.
-- **Failed runs** raise rule 100312; the monitor `ioc-sync-failure` sends a notification when no successful run
+- **Failed runs** raise rule 100312; the monitor `feed-list-update-failed` sends a notification when no successful run
   (rule 100311 or 100313) of the same source follows a failure (see [`../alerting-monitors/`](../alerting-monitors/)).
 
 ## Observed behaviour (lab, Wazuh 4.14.x)

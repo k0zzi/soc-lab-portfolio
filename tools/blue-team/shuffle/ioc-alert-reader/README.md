@@ -95,7 +95,7 @@ The node writes one document to the index `ioc-reader-heartbeat` (fixed id `read
 | `critical_errors`, `errors` | the number of such failures, and of all entries in the run's `errors` list |
 | `alerts_seen`, `created`, `updated`, `recreated` | what the run did |
 
-A query-level monitor (`ioc-reader-heartbeat` in the [monitors folder](../../wazuh/alerting-monitors/)) looks for a document with
+A query-level monitor (`thehive-forwarding-stopped` in the [monitors folder](../../wazuh/alerting-monitors/)) looks for a document with
 `ok: true` that is younger than 10 minutes and sends a Telegram message through a Notifications channel when there is none.
 When the node cannot authenticate it writes nothing, so a missing document and a stale one look the same to the monitor, which is
 intended. A heartbeat that cannot be written is listed in `errors` as `heartbeat write failed (status N)` and does not stop the run.
@@ -220,7 +220,7 @@ from the live monitor; the test outage lasted 11 minutes).
    `PUT ioc-reader-heartbeat`, `PUT _plugins/_security/api/roles/ioc_reader_heartbeat_write`,
    `PUT _plugins/_security/api/rolesmapping/ioc_reader_heartbeat_write` with `{"users": ["<user>"]}`.
    Then create the monitor from
-   [`ioc-reader-heartbeat.json`](../../wazuh/alerting-monitors/ioc-reader-heartbeat.json) and a Notifications
+   [`thehive-forwarding-stopped.json`](../../wazuh/alerting-monitors/thehive-forwarding-stopped.json) and a Notifications
    channel (see the monitors README). The reader account is then no longer read-only: it can write to that
    one index; in the lab a write to another index was refused.
 

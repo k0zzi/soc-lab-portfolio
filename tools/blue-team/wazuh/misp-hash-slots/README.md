@@ -178,7 +178,7 @@ PUT _plugins/_security/api/rolesmapping/ioc_hash_writer
 4. **Rules `100340` to `100342`** in the repository's [`local_rules.xml`](../local_rules/local_rules.xml): the base rule
    matches the location `command_misp-hash-slots`, `100341` (level 3) the success line and `100342` (level 12) the
    failure line. They match the script's JSON output with a space after the colon (`"result": "ok"`); changing
-   the output format breaks them. The monitor `ioc-hash-slots-failure` in
+   the output format breaks them. The monitor `hash-list-update-failed` in
    [`../alerting-monitors/`](../alerting-monitors/) sends a notification when no success follows a failure.
 5. **Ingest hook.** The monitors compare `ioc_hash.*` fields that an ingest pipeline creates; see
    [`../ingest/`](../ingest/).

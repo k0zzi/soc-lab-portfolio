@@ -1,5 +1,5 @@
 {
-  "name": "ioc-hash-slots-failure",
+  "name": "hash-list-update-failed",
   "type": "monitor",
   "monitor_type": "query_level_monitor",
   "enabled": true,
@@ -88,7 +88,7 @@
   "triggers": [
     {
       "query_level_trigger": {
-        "name": "IOC Hash Slots Failed",
+        "name": "Hash list update failed",
         "severity": "2",
         "condition": {
           "script": {
@@ -101,7 +101,7 @@
             "name": "telegram notify",
             "destination_id": "<NOTIFICATION_CHANNEL_ID>",
             "message_template": {
-              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nSeverity: {{ctx.trigger.severity}}\\nPeriod end: {{ctx.periodEnd}}\\nThe MISP hash slots update failed (rule 100342) and no later success (rule 100341) was recorded in the last 30 minutes. See /var/log/misp-hash-slots.log on the Wazuh manager.\"\n}",
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🔴 <b>SOC Infrastructure ALERT</b>\\n<b>MISP hash list update failed</b>\\n<b>Component:</b> Wazuh manager (misp_hash_slots)\\n\\nNo successful update in the last 30 minutes. Hash matching keeps using the old list, which may be out of date.\\n\\n<b>Check:</b> /var/log/misp-hash-slots.log on the Wazuh manager (rule 100342 alert).\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
               "lang": "mustache"
             },
             "throttle_enabled": true,

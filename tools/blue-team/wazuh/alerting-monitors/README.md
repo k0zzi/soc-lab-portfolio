@@ -20,7 +20,10 @@ old names to the new ones.
 The match monitors select their alarms by **rule group**, not by rule id, so a new feed source with its own rules and
 group is covered without changing them, and an alarm of a child rule (an event that matched two sources) is not lost.
 Each also aggregates `rule.groups` per bucket (`groups`), which the reader turns into the source label of the TheHive
-alert. The feed-block, hash and health monitors keep their names; they are not TI list matches by rule group.
+alert. The feed-block and hash monitors do not select by rule group: a feed block is not a TI list match, and the hash
+monitors compare against slot documents. The health monitors are named after the problem they report, in plain words
+(until 3 Dec 2026: `ioc-reader-heartbeat`, `ioc-sync-failure`, `ioc-hash-slots-failure`, `filebeat-index-rejects`,
+`ioc-feed-unconfigured`, `ioc-hash-health`; see the table below and Message format).
 
 | File | Alarms selected | Bucket key | Value lists kept in the alert | Verification |
 |---|---|---|---|---|
@@ -33,12 +36,12 @@ alert. The feed-block, hash and health monitors keep their names; they are not T
 | `ti-match-hash-sha256-endpoint.json` | alerts whose `ioc_hash.sha256` is in the slot documents `sha256-1` to `sha256-4` | `ioc_hash.sha256` | process image, parent process, event id, reporting host, rules, alarm ids | Dry run with a positive-control slot (one real hash, 59 alarms, every list filled); no real MISP match seen yet |
 | `ti-match-hash-md5-endpoint.json` | alerts whose `ioc_hash.md5` is in `md5-1` to `md5-4` | `ioc_hash.md5` | same as SHA256 | Created and running on schedule; same query shape as SHA256, no positive control run |
 | `ti-match-hash-sha1-endpoint.json` | alerts whose `ioc_hash.sha1` is in `sha1-1` | `ioc_hash.sha1` | same as SHA256 | Created and running on schedule; no positive control run |
-| `ioc-hash-health.json` | query-level health monitor, see below | n/a | n/a | Dry run: 0 hits over 30 minutes, 5 hits over 8 hours (documents from before the pipeline hook) |
-| `ioc-reader-heartbeat.json` | query-level monitor over the `ioc-reader-heartbeat` index, see below | n/a | n/a | Live: a real outage of the reader's orchestrator produced the message after 10 minutes and cleared itself |
-| `ioc-sync-failure.json` | query-level, rules 100311 and 100313 (success) and 100312 (failure), per feed source, see below | n/a | n/a | Saved monitor read back, dry run and notification test; the failure branch has not been seen on a real failure of the per-source version |
-| `ioc-feed-unconfigured.json` | query-level, rule 100313 (a feed lists a file no source reads), see below | n/a | n/a | Live, end to end with a synthetic event (3 Dec 2026): the alert fired and the Telegram message arrived |
-| `ioc-hash-slots-failure.json` | query-level, rules 100341 (success) and 100342 (failure), see below | n/a | n/a | Both branches checked against real data; a real failure raised an alert and a Telegram message (2 Nov 2026); closing after a later success has not been observed |
-| `filebeat-index-rejects.json` | query-level, rule 100350, see below | n/a | n/a | Live, end to end with a synthetic log line (3 Nov 2026): the alert fired, the repeat was held by the throttle, and the alert closed on its own once the line left the 10-minute window |
+| `hash-fields-missing.json` | query-level health monitor, see below | n/a | n/a | Dry run: 0 hits over 30 minutes, 5 hits over 8 hours (documents from before the pipeline hook); notification test (3 Dec 2026): the Telegram message arrived |
+| `thehive-forwarding-stopped.json` | query-level monitor over the `ioc-reader-heartbeat` index, see below | n/a | n/a | Live: a real outage of the reader's orchestrator produced the message after 10 minutes and cleared itself |
+| `feed-list-update-failed.json` | query-level, rules 100311 and 100313 (success) and 100312 (failure), per feed source, see below | n/a | n/a | Saved monitor read back, dry run and notification test; the failure branch has not been seen on a real failure of the per-source version |
+| `feed-file-unconfigured.json` | query-level, rule 100313 (a feed lists a file no source reads), see below | n/a | n/a | Live, end to end with a synthetic event (3 Dec 2026): the alert fired and the Telegram message arrived |
+| `hash-list-update-failed.json` | query-level, rules 100341 (success) and 100342 (failure), see below | n/a | n/a | Both branches checked against real data; a real failure raised an alert and a Telegram message (2 Nov 2026); closing after a later success has not been observed |
+| `alerts-not-saved.json` | query-level, rule 100350, see below | n/a | n/a | Live, end to end with a synthetic log line (3 Nov 2026): the alert fired, the repeat was held by the throttle, and the alert closed on its own once the line left the 10-minute window |
 
 ## Behaviour
 
@@ -123,17 +126,18 @@ Limits to know about:
   indicator documentation read for this design (a Microsoft Sentinel template, Palo Alto Cortex, CrowdStrike) lists
   MD5, SHA1 and SHA256 at most. It remains useful as a manual hunting pivot, not as a detection indicator.
 
-`ioc-hash-health` is a query-level monitor (severity 2, no actions). It triggers when an alert of the last 30
-minutes has a `data.win.eventdata.hashes` field but no `ioc_hash.sha256`, i.e. when the normalisation is not running.
-It shows the current state only; it does not report gaps from the past.
+`hash-fields-missing` is a query-level monitor (severity 2, every minute). It triggers when an alert of the last 30
+minutes has a `data.win.eventdata.hashes` field but no `ioc_hash.sha256`, i.e. when the normalisation is not running
+(for example after a Wazuh upgrade replaced the Filebeat module file). It shows the current state only; it does not
+report gaps from the past. It posts to the same Notifications channel as the other health monitors, throttle 60 minutes.
 
 ## Reader heartbeat monitor
 
-`ioc-reader-heartbeat.json` is a query-level monitor over the `ioc-reader-heartbeat` index (written by the
+`thehive-forwarding-stopped.json` is a query-level monitor over the `ioc-reader-heartbeat` index (written by the
 [alert reader](../../shuffle/ioc-alert-reader/) as the last step of every live run), severity 1, every minute. Its query asks for the document
 `reader` with `ok: true` and a `last_run` newer than 10 minutes; the trigger fires when there is none
 (`hits.total.value == 0`). Its action posts to a Notifications channel with a throttle of 60 minutes. The message
-template is the body that Telegram's `sendMessage` expects (`chat_id` and `text`). The file carries two placeholders you
+template is the body that Telegram's `sendMessage` expects (`chat_id`, `parse_mode` and `text`, see Message format below). The file carries two placeholders you
 must replace before posting it: `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
 
 The channel is a *Custom webhook* channel (method POST) whose URL is `https://api.telegram.org/bot<token>/sendMessage`,
@@ -153,28 +157,42 @@ The `ok: false` paths of the reader were exercised against fakes only.
 ## Pipeline health monitors
 
 Four query-level monitors watch the list refresh and the indexing path (severity 2 and every 5 minutes, except
-`ioc-feed-unconfigured`: severity 3, every 60 minutes). They read alerts of
+`feed-file-unconfigured`: severity 3, every 60 minutes). They read alerts of
 `wazuh-alerts-*` and post to the same Notifications channel as the heartbeat monitor; each file carries the same two
 placeholders, `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
 
-* `ioc-sync-failure.json`: every run of the IP and domain list refresh (`ioc_feed_sync.py`, one run per feed source)
+* `feed-list-update-failed.json`: every run of the IP and domain list refresh (`ioc_feed_sync.py`, one run per feed source)
   writes rule 100311 on success (100313 when the run is OK but the feed lists a file no source reads) and rule 100312
   on failure, with the source in `data.source` (records without it are older MISP runs). The monitor looks at the last
   7 days per source and triggers when a source has a failure older than 30 minutes and no success after the latest of
   those failures; the message names the failing source(s). The 30 minutes give a later run time to succeed before
   anyone is notified. Throttle 10 minutes.
-* `ioc-feed-unconfigured.json`: triggers when rule 100313 fired in the last 70 minutes (interval 60 minutes) and names
+* `feed-file-unconfigured.json`: triggers when rule 100313 fired in the last 70 minutes (interval 60 minutes) and names
   the files from `data.unconfigured_feeds`. A feed that publishes a new file (a new part of a list) would otherwise be
   missed silently. Throttle 60 minutes.
-* `ioc-hash-slots-failure.json`: the same pattern for the hash slot writer, rule 100342 (failure) and rule 100341
+* `hash-list-update-failed.json`: the same pattern for the hash slot writer, rule 100342 (failure) and rule 100341
   (success). Throttle 10 minutes.
-* `filebeat-index-rejects.json`: triggers when rule 100350 fired in the last 10 minutes. The rule matches the line
+* `alerts-not-saved.json`: triggers when rule 100350 fired in the last 10 minutes. The rule matches the line
   `Cannot index event` of the Filebeat log, which Wazuh reads through a `localfile` entry on `/var/log/filebeat/filebeat`
   (`log_format` syslog, `restrict` `Cannot index event`). That entry belongs to the manager's `ossec.conf`, which is not part of
   this repository. Throttle 60 minutes.
 
 These monitors read alerts that travel through the same Filebeat and indexer path they watch: if Filebeat or the indexer
 stops completely, they stay silent, like the heartbeat monitor.
+
+## Message format
+
+The six health monitors share one message layout, so that a Telegram message can be read at a glance: a status line
+(`🔴 SOC Infrastructure ALERT`, or `🟡 SOC Infrastructure WARNING` for `feed-file-unconfigured`, which asks for a
+decision rather than reporting a fault), a bold title saying what is wrong, a `Component:` line saying where, one or
+two lines on the effect, a `Check:` (or `Fix:`) line, the period end in UTC and the monitor name. The body sets
+`"parse_mode": "HTML"`, which Telegram's Bot API accepts for `sendMessage`; only the tags `<b>` and `<i>` are used.
+In HTML mode Telegram expects `<`, `>` and `&` outside tags to be written as entities, so text added to these templates
+must not contain them. The layout follows community Telegram templates for Grafana and Zabbix (status word first,
+then the problem and the affected component); it is a readability choice, not a vendor format.
+
+Query-level monitors notify when they trigger only; there is no message when the condition clears. The alert closes on
+its own and is visible in Alerting.
 
 ## Create
 
