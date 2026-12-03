@@ -1,0 +1,89 @@
+{
+  "name": "ioc-feed-unconfigured",
+  "type": "monitor",
+  "monitor_type": "query_level_monitor",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 60,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-alerts-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "term": {
+                    "rule.id": "100313"
+                  }
+                },
+                {
+                  "range": {
+                    "timestamp": {
+                      "gte": "now-70m"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "files": {
+              "terms": {
+                "field": "data.unconfigured_feeds",
+                "size": 20
+              }
+            },
+            "sources": {
+              "terms": {
+                "field": "data.source",
+                "size": 20
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "query_level_trigger": {
+        "name": "IOC Feed Unconfigured",
+        "severity": "3",
+        "condition": {
+          "script": {
+            "source": "ctx.results[0].hits.total.value > 0",
+            "lang": "painless"
+          }
+        },
+        "actions": [
+          {
+            "name": "telegram notify",
+            "destination_id": "<NOTIFICATION_CHANNEL_ID>",
+            "message_template": {
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nPeriod end: {{ctx.periodEnd}}\\nThe threat feed lists file(s) that no IOC feed sync source reads: {{#ctx.results.0.aggregations.files.buckets}}{{key}} {{/ctx.results.0.aggregations.files.buckets}}\\nAdd a [source:...] section and a wodle for each, or leave it out on purpose. Rule 100313 on the Wazuh manager.\"\n}",
+              "lang": "mustache"
+            },
+            "throttle_enabled": true,
+            "subject_template": {
+              "source": "Alerting Notification action",
+              "lang": "mustache"
+            },
+            "throttle": {
+              "value": 60,
+              "unit": "MINUTES"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

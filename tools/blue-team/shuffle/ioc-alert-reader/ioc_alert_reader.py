@@ -26,8 +26,15 @@ from datetime import datetime, timezone
 # v1.7 adds the two firewall feed-block monitors (ioc-fw-feed-block-dst, -src): an address the firewall dropped because
 # it is on an external threat-feed alias, which is NOT a MISP match. Those alerts carry the tag feed-block instead of
 # misp-ioc and tier1, the source label opnsense-feed-block, and no MISP lookup is made for them.
+# v1.8 names the source(s) of every alert from the rule groups in the bucket (sub-aggregation "groups"), not from
+# the monitor name: one monitor per indicator type covers every threat source, and an indicator listed by two sources
+# stays ONE alert that names both (vendors: Splunk ES "Threat Activity Detected" de-duplicates on the matched value and
+# names the threat source; Sentinel groups an indicator's alerts into one incident; QRadar indexes one offense per value).
+# The MISP lookup runs only when a MISP list matched. Buckets without the "groups" sub-aggregation keep the v1.7 label.
+# v1.9 reads the renamed TI match monitors (ti-match-<indicator>-<where it matched>); the old names are accepted
+# through LEGACY_MONITOR_NAMES so engine alerts opened before the rename keep updating the same TheHive alert.
 # ---------------------------------------------------------------------------
-VERSION = "1.7"
+VERSION = "1.9"
 DRY_RUN = True                       # True: plan only, NOTHING is written
 SOURCE = "wazuh-alerting-pilot"      # TheHive alert source (pilot)
 ALERT_TYPE = "wazuh-ioc"
@@ -41,7 +48,7 @@ MAX_RUN_SECONDS = 50
 # an alert because an analyst is working on it; only closing / the time window ends it
 READ_STATES = ("ACTIVE", "ACKNOWLEDGED")
 # MISP context: a live restSearch per indicator when an alert is written. The query uses the same filters and
-# the same decay overrides as the list sync (misp_ioc_sync.py), so "decayed" agrees with list membership.
+# the same decay overrides as the list sync (ioc_feed_sync.py, source misp), so "decayed" agrees with list membership.
 MISP_URL = "https://10.1.30.15"
 MISP_NODE = "misp_key"               # HTTP node (renamed to this label) whose headers parameter holds "Authorization: <MISP auth key>"
 MISP_DECAY = {"threshold": 10, "lifetime": 365}
@@ -60,20 +67,38 @@ HEARTBEAT_TIMEOUT = 10
 # monitor name -> how to present its alerts. "source" is the list the indicator comes from
 # (Splunk's threat_source_id), "side" which side of the event matched.
 MONITORS = {
-    "ioc-fw-dst-t1": {"dtype": "ip", "source": "misp-ip-t1", "side": "destination"},
-    "ioc-fw-src-t1": {"dtype": "ip", "source": "misp-ip-t1", "side": "source"},
+    "ti-match-ip-firewall-destination": {"dtype": "ip", "source": "misp-ip-t1", "side": "destination"},
+    "ti-match-ip-firewall-source": {"dtype": "ip", "source": "misp-ip-t1", "side": "source"},
     "ioc-fw-feed-block-dst": {"dtype": "ip", "source": "opnsense-feed-block", "side": "destination", "feed": True},
     "ioc-fw-feed-block-src": {"dtype": "ip", "source": "opnsense-feed-block", "side": "source", "feed": True},
-    "ioc-sysmon-ip-t1": {"dtype": "ip", "source": "misp-ip-t1", "side": "destination"},
-    "ioc-domain-t1": {"dtype": "domain", "source": "misp-domain-t1", "side": "DNS query"},
-    "ioc-hash-sha256-t1": {"dtype": "hash", "source": "misp-hash-t1", "side": "SHA256 (Sysmon hashes field)",
-                           "label": "SHA256 hash", "htype": "sha256"},
-    "ioc-hash-md5-t1": {"dtype": "hash", "source": "misp-hash-t1", "side": "MD5 (Sysmon hashes field)",
-                        "label": "MD5 hash", "htype": "md5"},
-    "ioc-hash-sha1-t1": {"dtype": "hash", "source": "misp-hash-t1", "side": "SHA1 (Sysmon hashes field)",
-                         "label": "SHA1 hash", "htype": "sha1"},
+    "ti-match-ip-endpoint-network": {"dtype": "ip", "source": "misp-ip-t1", "side": "destination"},
+    "ti-match-domain-dns-query": {"dtype": "domain", "source": "misp-domain-t1", "side": "DNS query"},
+    "ti-match-hash-sha256-endpoint": {"dtype": "hash", "source": "misp-hash-t1", "side": "SHA256 (Sysmon hashes field)",
+                                      "label": "SHA256 hash", "htype": "sha256"},
+    "ti-match-hash-md5-endpoint": {"dtype": "hash", "source": "misp-hash-t1", "side": "MD5 (Sysmon hashes field)",
+                                      "label": "MD5 hash", "htype": "md5"},
+    "ti-match-hash-sha1-endpoint": {"dtype": "hash", "source": "misp-hash-t1", "side": "SHA1 (Sysmon hashes field)",
+                                      "label": "SHA1 hash", "htype": "sha1"},
+}
+# v1.9: the TI match monitors were renamed (vendor pattern: indicator type + where it matched, no list or tier
+# in the name). Engine alerts opened before the rename may still carry the old name; they are read as the new one.
+LEGACY_MONITOR_NAMES = {
+    "ioc-fw-dst-t1": "ti-match-ip-firewall-destination",
+    "ioc-fw-src-t1": "ti-match-ip-firewall-source",
+    "ioc-sysmon-ip-t1": "ti-match-ip-endpoint-network",
+    "ioc-domain-t1": "ti-match-domain-dns-query",
+    "ioc-hash-sha256-t1": "ti-match-hash-sha256-endpoint",
+    "ioc-hash-md5-t1": "ti-match-hash-md5-endpoint",
+    "ioc-hash-sha1-t1": "ti-match-hash-sha1-endpoint",
 }
 TYPE_LABEL = {"ip": "IP", "domain": "Domain", "hash": "Hash"}
+# rule group -> source label, in the order the sources are named (MISP tier 1, other feeds, MISP tier 2)
+GROUP_SOURCES = (("misp_ioc_domain_t1", "misp-domain-t1"), ("misp_ioc_t1", "misp-ip-t1"), ("misp_ioc_fw_t1", "misp-ip-t1"),
+                 ("sgb_feed_domain", "sgb-feed-domain"), ("sgb_feed_ip", "sgb-feed-ip"),
+                 ("ioc_domain_other_source", "other-source"),
+                 ("misp_ioc_domain_t2", "misp-domain-t2"), ("misp_ioc_t2", "misp-ip-t2"), ("misp_ioc_fw_t2", "misp-ip-t2"))
+SOURCE_TEXT = (("misp-", "-t1", "MISP IOC (tier 1)"), ("sgb-feed-", "", "sgb-feed IOC"),
+               ("other-source", "", "IOC (other source)"), ("misp-", "-t2", "MISP IOC (tier 2)"))
 # bucket sub-aggregation -> label; counted lists show "value (n)", ids are plain
 DETAIL_FIELDS = (("action", "Action", True), ("proto", "Protocol", True), ("port", "Port", True),
                  ("src", "Source IP", True), ("dst", "Destination IP", True), ("image", "Process", True),
@@ -147,6 +172,28 @@ def pairs(bucket, key):
     return out
 
 
+def bucket_sources(bucket, mon):
+    """Source labels of one engine alert, from the rule groups of its alarms. A bucket written before the
+    monitor had the "groups" sub-aggregation keeps the label of its monitor (v1.7 behaviour)."""
+    node = bucket.get("groups")
+    if not isinstance(node, dict):
+        return [mon["source"]]
+    seen = {str(b.get("key")) for b in node.get("buckets") or [] if isinstance(b, dict)}
+    labels = []
+    for group, label in GROUP_SOURCES:
+        if group in seen and label not in labels:
+            labels.append(label)
+    return labels or [mon["source"]]
+
+
+def source_text(labels):
+    out = []
+    for prefix, suffix, text in SOURCE_TEXT:
+        if any(l.startswith(prefix) and l.endswith(suffix) for l in labels) and text not in out:
+            out.append(text)
+    return " + ".join(out) or "IOC"
+
+
 def build_title(indicator, source, agents):
     # Splunk's notable title "Threat Activity Detected ($threat_match_value$, $threat_source_id$, ...)"
     # with the reporting host(s) added
@@ -186,9 +233,9 @@ def cell(text):
     return str(text).replace("|", "/").replace("\n", " ")
 
 
-def build_description(engine, mon, indicator, count, first_ms, last_ms, lists):
+def build_description(engine, mon, indicator, count, first_ms, last_ms, lists, source=None):
     label = mon.get("label") or TYPE_LABEL.get(mon["dtype"], mon["dtype"])
-    lines = ["**Threat Activity Detected** | %s `%s` | source %s" % (label, cell(indicator), mon["source"]), "",
+    lines = ["**Threat Activity Detected** | %s `%s` | source %s" % (label, cell(indicator), source or mon["source"]), "",
              "- Monitor: %s | engine alert %s | state %s" % (engine.get("monitor_name"), engine.get("id"), engine.get("state")),
              "- Engine alert opened (UTC): %s" % iso_ms(to_ms(engine.get("start_time") or 0)),
              "- Alarms in the monitor window: %d | first seen %s | last seen %s" % (count, iso_ms(first_ms), iso_ms(last_ms)),
@@ -415,7 +462,8 @@ def sync(fe):
         if time.time() - t0 > MAX_RUN_SECONDS:
             out["errors"].append("run time budget reached, the rest is picked up next run")
             break
-        mon = MONITORS.get(engine.get("monitor_name"))
+        mon_name = str(engine.get("monitor_name"))
+        mon = MONITORS.get(LEGACY_MONITOR_NAMES.get(mon_name, mon_name))
         if mon is None:
             out["ignored_monitor"] += 1
             continue
@@ -435,8 +483,11 @@ def sync(fe):
         count = int(bucket.get("doc_count") or 0)
         first_ms = to_ms((bucket.get("first") or {}).get("value") or 0)
         last_ms = to_ms((bucket.get("last") or {}).get("value") or 0)
-        title = build_title(indicator, mon["source"], agents)
-        description = build_description(engine, mon, indicator, count, first_ms, last_ms, lists)
+        labels = [mon["source"]] if mon.get("feed") else bucket_sources(bucket, mon)
+        source = "+".join(labels)
+        has_misp = any(l.startswith("misp-") for l in labels)
+        title = build_title(indicator, source, agents)
+        description = build_description(engine, mon, indicator, count, first_ms, last_ms, lists, source)
         summary = "count=%d first=%s last=%s" % (count, iso_ms(first_ms), iso_ms(last_ms))
         tag = "engine-alert:" + engine_id
         existing, err = latest_alert(tag)
@@ -463,6 +514,8 @@ def sync(fe):
         block, misp_state = None, "disabled"
         if mon.get("feed"):
             misp_state = "not applicable (feed block)"
+        elif not has_misp:
+            misp_state = "not applicable (no MISP match)"
         elif misp_ready:
             attrs, merr = misp_lookup(indicator, misp_headers, ctx)
             if merr:
@@ -479,6 +532,7 @@ def sync(fe):
             if idx >= 0:
                 description = description + old[idx:]
         out["plan"][engine_id] = {"action": action, "title": title, "summary": summary, "indicator": indicator,
+                                  "sources": labels,
                                   "misp": {"status": misp_state, "attributes": (len(attrs) if misp_state == "ok" else None)}}
         if DRY_RUN:
             continue
@@ -496,14 +550,25 @@ def sync(fe):
                 out["updated"].append({"engine_alert": engine_id, "fields": sorted(changes)})
             continue
         type_tags = ["hash-type:" + mon["htype"]] if mon.get("htype") else []
-        base_tags = ["feed-block"] if mon.get("feed") else ["misp-ioc", "tier1"]
+        if mon.get("feed"):
+            base_tags = ["feed-block"]
+        else:
+            base_tags = []
+            if any(l.startswith("misp-") and l.endswith("-t1") for l in labels):
+                base_tags += ["misp-ioc", "tier1"]
+            elif has_misp:
+                base_tags += ["misp-ioc", "tier2"]
+            if any(l.startswith("sgb-feed-") for l in labels):
+                base_tags.append("sgb-feed")
+            if "other-source" in labels:
+                base_tags.append("other-source")
         body_new = {"type": ALERT_TYPE, "source": SOURCE, "sourceRef": source_ref,
                     "title": title, "description": description, "summary": summary,
                     "severity": 2, "tlp": 2, "pap": 2, "date": first_ms,
                     "tags": base_tags + ["wazuh", "ioc:" + indicator, tag,
                              "monitor:" + str(engine.get("monitor_name"))] + type_tags,
                     "observables": [{"dataType": mon["dtype"], "data": indicator,
-                                     "message": "Threat feed block (OPNsense alias)" if mon.get("feed") else "MISP IOC (tier 1)",
+                                     "message": "Threat feed block (OPNsense alias)" if mon.get("feed") else source_text(labels),
                                      "tlp": 2, "ioc": True,
                                      "sighted": True, "tags": base_tags + type_tags}]}
         st, res = hive("POST", "/api/v1/alert", body_new)

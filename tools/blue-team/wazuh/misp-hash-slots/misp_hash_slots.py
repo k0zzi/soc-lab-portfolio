@@ -10,6 +10,9 @@ Safety rules:
   * the default run is a dry run; nothing is written without --write
   * nothing is written when any hash type would exceed its slot capacity
     (no silent truncation) or shrinks suddenly (shrink guard)
+  * --accept-shrink (only with --write) lets ONE run pass the shrink guard after
+    an operator checked the drop; the previous counts are kept in the summary;
+    an empty hash type is still refused
   * on any error the previous slot documents stay untouched
   * secrets are read from files and never printed or logged
 """
@@ -26,7 +29,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 HASH_LEN = {"md5": 32, "sha1": 40, "sha256": 64}
 HEX_RE = re.compile(r"^[0-9a-f]+$")
@@ -42,7 +45,7 @@ EXIT_OK, EXIT_CONFIG, EXIT_MISP, EXIT_REFUSED, EXIT_INDEXER = 0, 1, 2, 3, 4
 DEFAULTS = {
     "misp": {
         "url": "https://10.1.30.15",
-        "key_file": "/etc/misp-ioc-sync/misp.key",
+        "key_file": "/etc/ioc-feed-sync/misp.key",
         "verify_tls": "false",
         "ca_file": "",
         "timeout": "120",
@@ -50,7 +53,7 @@ DEFAULTS = {
     "indexer": {
         "url": "https://127.0.0.1:9200",
         "user": "ioc_hash_writer",
-        "password_file": "/etc/misp-ioc-sync/indexer-writer.pass",
+        "password_file": "/etc/ioc-feed-sync/indexer-writer.pass",
         "ca_file": "/etc/wazuh-indexer/certs/root-ca.pem",
         "index": "ioc-hash-slots",
         "timeout": "60",
@@ -280,7 +283,7 @@ def get_previous(st):
     return previous
 
 
-def build_plan(st, sets, previous):
+def build_plan(st, sets, previous, accept_shrink=False):
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     capacity = st["slot_capacity"]
     docs, per_type = [], {}
@@ -291,7 +294,10 @@ def build_plan(st, sets, previous):
             raise RefusedError("%s: %d values exceed capacity %d (%d slots x %d)"
                                % (htype, len(values), slots * capacity, slots, capacity))
         prev = previous.get(htype) if previous is not None else None
-        if (prev is not None and prev >= st["guard_min_previous"]
+        if accept_shrink and prev and not values:
+            raise RefusedError("%s: empty, refused even with --accept-shrink (%d before)"
+                               % (htype, prev))
+        if (not accept_shrink and prev is not None and prev >= st["guard_min_previous"]
                 and len(values) < prev * st["guard_percent"] / 100.0):
             raise RefusedError("%s: shrink guard: %d values now, %d before (limit %d%%)"
                                % (htype, len(values), prev, st["guard_percent"]))
@@ -334,9 +340,11 @@ def write_docs(st, docs):
     return len(docs)
 
 
-def run(st, write):
+def run(st, write, accept_shrink=False):
     started = time.time()
     summary = {"version": VERSION, "dry_run": not write, "window_days": st["window_days"]}
+    if accept_shrink:
+        summary["shrink_guard"] = "accepted"
     stage = "config"
     try:
         st["misp_key"] = read_secret(st["misp_key_file"], "MISP key")
@@ -356,7 +364,7 @@ def run(st, write):
             previous = None
             summary["previous_error"] = str(exc)
         stage = "plan"
-        docs, per_type = build_plan(st, sets, previous)
+        docs, per_type = build_plan(st, sets, previous, accept_shrink)
         summary["types"] = per_type
         if write:
             stage = "indexer"
@@ -395,17 +403,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Build IOC hash slot documents from MISP.")
     parser.add_argument("--config", help="optional INI file (see README)")
     parser.add_argument("--write", action="store_true", help="write the slot documents (default: dry run)")
+    parser.add_argument("--accept-shrink", action="store_true",
+                        help="with --write: let this one run pass the shrink guard (operator-checked drop)")
     parser.add_argument("--version", action="store_true")
     args = parser.parse_args(argv)
     if args.version:
         print("misp_hash_slots.py %s" % VERSION)
         return EXIT_OK
+    if args.accept_shrink and not args.write:
+        print(json.dumps({"version": VERSION, "result": "error", "stage": "config",
+                          "error": "--accept-shrink needs --write"}))
+        return EXIT_CONFIG
     try:
         st = load_config(args.config)
     except ConfigError as exc:
         print(json.dumps({"version": VERSION, "result": "error", "stage": "config", "error": str(exc)}))
         return EXIT_CONFIG
-    code, summary = run(st, args.write)
+    code, summary = run(st, args.write, args.accept_shrink)
     emit(summary, st["log_file"], args.write)
     return code
 

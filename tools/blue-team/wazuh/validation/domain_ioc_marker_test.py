@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-domain_ioc_marker_test.py  (v0.7.1)
+domain_ioc_marker_test.py  (v0.8.0)
 
 End-to-end test of the domain IOC rules (100320 tier 1, 100321 tier 2) with
 REAL DNS queries, no synthetic event injection.
@@ -20,16 +20,27 @@ REAL DNS queries, no synthetic event injection.
              lags, how many alert lines exceed 2 KB, and how often ossec.log
              reports integratord problems. Prints numbers only, no secrets.
   --diagnose read-only: are the markers in the list files and compiled into the .cdb,
-             is the integration installed, when did the sync run, what do the logs say.
+             does the source catalog name the MISP domain lists, is the integration
+             installed, when did the MISP sync run, what do the logs say.
   --rate     measures how many rule 100160 alerts (one per non-excluded DNS
              query) the manager produces per minute and per second, from
              alerts.json. Read-only; needs no marker.
 
-The next sync run (misp_ioc_sync.py) would rewrite the lists without the
-markers anyway; --cleanup just does it immediately.
+The next MISP sync run (ioc_feed_sync.py --source misp) would rewrite the lists
+without the markers anyway; --cleanup just does it immediately. The markers go
+into the MISP domain lists only, so this tool tests the MISP path (rules
+100320-100323 and the custom-ioc-domain integration); other sources' lists
+(sgb-feed) are not touched and not tested here.
 
 Reload uses Wazuh's own embedded Python and the same framework call as
-misp_ioc_sync.py (no API credentials, no restart).
+ioc_feed_sync.py (no API credentials, no restart).
+
+v0.8.0: follows the rename of the components (misp_ioc_sync.py -> ioc_feed_sync.py,
+custom-misp-domain -> custom-ioc-domain, which finds the lists through the source
+catalog <lists>/ioc-feed-sync.d/). Only a sync run of the MISP source blocks --add,
+the status log is the shared ioc-feed-sync.log (only MISP lines are shown), and the
+report reads the queried name of integration events from ioc_domain (misp_domain
+for older events).
 """
 from __future__ import annotations
 
@@ -44,7 +55,7 @@ import sys
 import tempfile
 import time
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 RELOAD_CODE = (
     "import asyncio, json\n"
@@ -55,6 +66,8 @@ RELOAD_CODE = (
 )
 
 RULES = ("100160", "100320", "100321", "100322", "100323", "100324")
+INTEGRATION = "custom-ioc-domain"
+CATALOG_DIR = "ioc-feed-sync.d"
 IOC_RULES = ("100320", "100321", "100322", "100323")
 
 
@@ -72,7 +85,7 @@ def accept_names(tag):
 
 def markers_for(args):
     """{tier: [marker line as bytes]}. The accept scenario writes TYPED entries
-    (name:domain / name:hostname) like misp_ioc_sync.py v0.5 does; the older scenarios keep
+    (name:domain / name:hostname) like the MISP source of ioc_feed_sync.py does; the older scenarios keep
     the empty value."""
     if args.scenario == "accept":
         d, h, t, u = accept_names(args.tag)
@@ -150,7 +163,7 @@ def load_lists(args):
     for tier in ("t1", "t2"):
         p = list_path(args, tier)
         if not os.path.isfile(p):
-            raise SystemExit("ABORT: list file missing: %s (run misp_ioc_sync.py first)" % p)
+            raise SystemExit("ABORT: list file missing: %s (run ioc_feed_sync.py --source misp first)" % p)
         with open(p, "rb") as fh:
             out[tier] = (fh.read(), os.stat(p))
     return out
@@ -196,21 +209,37 @@ def powershell(tag, scenario="basic"):
         % (n["t1"], n["t2"]))
 
 
-SYNC_SCRIPT_RE = re.compile(r"^misp_ioc_sync[\w.-]*\.py$")
+SYNC_SCRIPT_RE = re.compile(r"^ioc_feed_sync[\w.-]*\.py$")
 PYTHON_RE = re.compile(r"^python[0-9.]*$")
+SYNC_NAME = "ioc_feed_sync.py --source misp"
+
+
+def sync_source(args):
+    """Value of --source (also --source=NAME); 'misp' when absent, as in ioc_feed_sync.py."""
+    for i, a in enumerate(args):
+        if a == "--source" and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith("--source="):
+            return a[len("--source="):]
+    return "misp"
 
 
 def is_sync_cmdline(cmd):
-    """True for `python3 .../misp_ioc_sync*.py ...` and nothing else. Matching the text anywhere
-    in the command line would also catch `sh -c '...misp_ioc_sync.py...'`, grep, tail and so on."""
+    """True for `python3 .../ioc_feed_sync*.py ...` of the MISP source and nothing else. Only
+    the MISP source rewrites the lists the markers are added to; runs of other sources (sgb-feed,
+    hourly) do not touch them. Matching the text anywhere in the command line would also catch
+    `sh -c '...ioc_feed_sync.py...'`, grep, tail and so on."""
     args = [a.decode("utf-8", "replace") for a in cmd.split(b"\0") if a]
     if len(args) < 2 or not PYTHON_RE.match(os.path.basename(args[0])):
         return False
-    return any(SYNC_SCRIPT_RE.match(os.path.basename(a)) for a in args[1:])
+    for i, a in enumerate(args[1:], 1):
+        if SYNC_SCRIPT_RE.match(os.path.basename(a)):
+            return sync_source(args[i + 1:]) == "misp"
+    return False
 
 
 def sync_running(proc_root):
-    """PIDs of a running misp_ioc_sync.py. A sync run lasts ~100 s and, when it ends, rewrites the
+    """PIDs of a running MISP sync. A sync run lasts ~100 s and, when it ends, rewrites the
     lists WITHOUT any marker added meanwhile (observed 7 Oct 2026, run a5)."""
     pids = []
     try:
@@ -261,9 +290,9 @@ def cdb_has(args, tier, lines, timeout=6.0):
 def do_add(args):
     running = sync_running(args.proc_root)
     if running:
-        print("STOP: misp_ioc_sync.py is running right now (pid %s). When it finishes it rewrites the "
+        print("STOP: %s is running right now (pid %s). When it finishes it rewrites the "
               "lists and removes any marker added meanwhile. Wait until it is done (about 100 s after "
-              "a manager start), then run this again. Nothing was changed." % ", ".join(running))
+              "a manager start), then run this again. Nothing was changed." % (SYNC_NAME, ", ".join(running)))
         return 5
     lists = load_lists(args)
     marks = markers_for(args)
@@ -345,6 +374,8 @@ def do_report(args):
                     continue
                 dat = a.get("data", {}) or {}
                 qn = (dat.get("win", {}).get("eventdata", {}) or {}).get("queryName", "")
+                if not qn:
+                    qn = (dat.get("ioc_domain", {}) or {}).get("query", "")
                 if not qn:
                     qn = (dat.get("misp_domain", {}) or {}).get("query", "")
                 rows.append((a.get("timestamp", ""), rid, qn, a.get("agent", {}).get("name", "")))
@@ -668,9 +699,25 @@ def do_diagnose(args):
                 print("      -> the list file holds no marker: it was rewritten after they were added "
                       "(sync run) or --add never succeeded")
 
+    print("\n== source catalog (%s) ==" % os.path.join(args.lists_dir, CATALOG_DIR))
+    cat = os.path.join(args.lists_dir, CATALOG_DIR, "misp.json")
+    try:
+        with open(cat, "r") as fh:
+            doc = json.load(fh)
+        named = sorted(str(e.get("list")) for e in doc.get("lists", []) if e.get("kind") == "domain")
+        want = ["misp-domain-t1", "misp-domain-t2"]
+        print("  misp.json domain lists: %s" % (", ".join(named) or "none"))
+        if all(w in named for w in want):
+            print("      -> fine (the integration searches both MISP domain lists)")
+        else:
+            print("      -> MISSING %s: the integration does not search it, so suffix/case markers cannot match"
+                  % ", ".join(w for w in want if w not in named))
+    except (OSError, ValueError, AttributeError) as exc:
+        print("  misp.json: cannot read (%s): the integration finds no MISP list; run the MISP sync once" % exc)
+
     print("\n== integration installed? ==")
     root = args.ossec_root
-    script = os.path.join(root, "integrations", "custom-misp-domain")
+    script = os.path.join(root, "integrations", INTEGRATION)
     try:
         st = os.stat(script)
         try:
@@ -680,7 +727,7 @@ def do_diagnose(args):
         print("  script: present, mode %o, owner %s, %d bytes" % (st.st_mode & 0o7777, who, st.st_size))
     except OSError:
         print("  script: MISSING (%s)" % script)
-    for label, path, needles in (("ossec.conf", os.path.join(root, "etc", "ossec.conf"), ("custom-misp-domain",)),
+    for label, path, needles in (("ossec.conf", os.path.join(root, "etc", "ossec.conf"), (INTEGRATION,)),
                                  ("local_rules.xml", os.path.join(root, "etc", "rules", "local_rules.xml"),
                                   ('id="100322"', 'id="100323"', 'id="100324"'))):
         try:
@@ -690,25 +737,34 @@ def do_diagnose(args):
         except OSError as exc:
             print("  %s: cannot read (%s)" % (label, exc))
 
-    print("\n== last sync runs (%s) ==" % args.sync_log)
+    print("\n== last MISP sync runs (%s) ==" % args.sync_log)
     try:
+        rows, bad = [], 0
         with open(args.sync_log, "r", errors="replace") as fh:
-            tail = fh.read().splitlines()[-4:]
-        for ln in tail:
-            try:
-                j = json.loads(ln)
-                print("  %s v%s result=%s changed=%s reload=%s dry_run=%s" % (
-                    j.get("ts", "?"), j.get("version", "?"), j.get("result"), j.get("changed"),
-                    j.get("reload"), j.get("dry_run")))
-            except ValueError:
-                print("  (unparsable line)")
+            for ln in fh:
+                try:
+                    j = json.loads(ln)
+                except ValueError:
+                    bad += 1
+                    continue
+                # every source writes to the same log; lines without "source" are older MISP runs
+                if isinstance(j, dict) and j.get("source", "misp") == "misp":
+                    rows.append(j)
+        for j in rows[-4:]:
+            print("  %s v%s result=%s changed=%s reload=%s dry_run=%s" % (
+                j.get("ts", "?"), j.get("version", "?"), j.get("result"), j.get("changed"),
+                j.get("reload"), j.get("dry_run")))
+        if not rows:
+            print("  no MISP run in the log")
+        if bad:
+            print("  (%d unparsable line(s) skipped)" % bad)
     except OSError as exc:
         print("  cannot read: %s" % exc)
 
-    print("\n== logs (only lines about custom-misp-domain and ruleset reloads; nothing else) ==")
+    print("\n== logs (only lines about %s and ruleset reloads; nothing else) ==" % INTEGRATION)
     try:
         with open(os.path.join(root, "logs", "integrations.log"), "r", errors="replace") as fh:
-            mine = [ln.rstrip()[:170] for ln in fh if "custom-misp-domain" in ln][-3:]
+            mine = [ln.rstrip()[:170] for ln in fh if INTEGRATION in ln][-3:]
         print("  integrations.log: %s" % ("none" if not mine else ""))
         for ln in mine:
             print("    " + ln)
@@ -718,11 +774,11 @@ def do_diagnose(args):
         mentions, reloads = [], []
         with open(args.ossec_log, "r", errors="replace") as fh:
             for ln in fh:
-                if "custom-misp-domain" in ln:
+                if INTEGRATION in ln:
                     mentions.append(ln.rstrip()[:170])
                 if "wazuh-analysisd: INFO: Reloading ruleset" in ln:
                     reloads.append(ln[:19])
-        print("  ossec.log lines mentioning custom-misp-domain: %d" % len(mentions))
+        print("  ossec.log lines mentioning %s: %d" % (INTEGRATION, len(mentions)))
         for ln in mentions[-3:]:
             print("    " + ln)
         print("  last ruleset reloads: %s" % (", ".join(reloads[-4:]) if reloads else "none"))
@@ -793,7 +849,7 @@ def main(argv=None):
     ap.add_argument("--alerts", default="/var/ossec/logs/alerts/alerts.json")
     ap.add_argument("--ossec-log", default="/var/ossec/logs/ossec.log")
     ap.add_argument("--ossec-root", default="/var/ossec")
-    ap.add_argument("--sync-log", default="/var/log/misp-ioc-sync.log")
+    ap.add_argument("--sync-log", default="/var/log/ioc-feed-sync.log")
     ap.add_argument("--proc-root", default="/proc", help=argparse.SUPPRESS)
     ap.add_argument("--backup-dir", default="/root")
     ap.add_argument("--reload-python", default="/var/ossec/framework/python/bin/python3")

@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-misp_ioc_sync.py  (v0.7.1)
+ioc_feed_sync.py  (v1.1.0)
 
-Pulls actionable indicators from MISP (attributes/restSearch, text format) and
-writes them as Wazuh CDB list files on the Wazuh manager:
+Syncs threat-intelligence indicators from one source per run (--source) into
+Wazuh CDB list files on the Wazuh manager. Sources share one list writer
+(shrink guard, atomic writes, hot reload, status line); only the fetch step is
+source specific. v1.0.0 is misp_ioc_sync.py v0.7.1 renamed, with the source
+name in the status line; the list output is byte-identical.
+v1.1.0 adds file sources of the "sgb-feed" type (one source = one file = one
+CDB list), configured as [source:<name>] sections; see the sgb-feed section.
+
+Source "misp" pulls actionable indicators from MISP (attributes/restSearch) and
+writes:
   * IPv4 addresses      -> misp-ip-t1 / misp-ip-t2          (as in v0.3)
   * domains / hostnames -> misp-domain-t1 / misp-domain-t2  (v0.4; since v0.5 each
                            line carries its MISP type as the CDB value:
@@ -71,10 +79,10 @@ import time
 import urllib.error
 import urllib.request
 
-__version__ = "0.7.1"
-PROG = "misp-ioc-sync"
-DEFAULT_CONF = "/etc/misp-ioc-sync/misp-ioc-sync.conf"
-FALLBACK_STATUS_LOG = "/var/log/misp-ioc-sync.log"
+__version__ = "1.2.0"
+PROG = "ioc-feed-sync"
+DEFAULT_CONF = "/etc/ioc-feed-sync/ioc-feed-sync.conf"
+FALLBACK_STATUS_LOG = "/var/log/ioc-feed-sync.log"
 
 # tier name -> value of MISP's "published" filter
 TIERS = (("t1", 1), ("t2", 0))
@@ -92,6 +100,9 @@ EXTRA_NON_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
 LABEL_RE = re.compile(r"^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$")
 INTERNAL_SUFFIXES = ("local", "localhost", "lan", "internal", "home.arpa",
                      "soc.dev", "arpa")
+
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
 class SyncError(Exception):
@@ -114,7 +125,7 @@ def is_public_ipv4(ip):
 # --------------------------------------------------------------------------
 DEFAULTS = {
     "url": "https://10.1.30.15",
-    "key_file": "/etc/misp-ioc-sync/misp.key",
+    "key_file": "/etc/ioc-feed-sync/misp.key",
     "verify_tls": False,
     "ca_file": "",
     "timeout": 300,
@@ -150,6 +161,7 @@ DEFAULTS = {
 def load_config(path, explicit):
     """Built-in defaults; a config file (if present) overrides them."""
     cfg = dict(DEFAULTS)
+    cfg["feeds"] = {}
     if not os.path.exists(path):
         if explicit:
             raise SyncError("config file not readable: %s" % path)
@@ -222,7 +234,75 @@ def load_config(path, explicit):
         raise SyncError("config error: [filters] json_page_size >= 100, "
                         "json_max_pages >= 1, json_empty_pages >= 1, "
                         "decay_model_id >= 1")
+    cfg["feeds"] = load_feeds(cp)
     return cfg
+
+
+FEED_DEFAULTS = {
+    "base_url": "",
+    "ca_file": "",
+    "timeout": 30,            # seconds per HTTP request (Splunk ES: Timeout)
+    "retries": 3,             # extra attempts after a failed request (Splunk ES: Retries)
+    "retry_interval": 60,     # seconds between attempts (Splunk ES: Retry interval)
+    "min_keep_ratio": 0.9,
+    "min_previous": 1000,
+    "watch_kinds": "domain,ip",
+    "rank": 2,                # catalog order for custom-ioc-domain (MISP t1 = 1, MISP t2 = 3)
+}
+FEED_KINDS = ("domain", "ip")
+
+
+def load_feeds(cp):
+    """[sgb-feed] holds the shared settings, every [source:<name>] with
+    type = sgb-feed is one source: one file of the feed, one CDB list <name>."""
+    feeds = {}
+    common = dict(FEED_DEFAULTS)
+    if cp.has_section("sgb-feed"):
+        for k in cp.options("sgb-feed"):
+            if k not in FEED_DEFAULTS:
+                raise SyncError("config error: unknown option [sgb-feed] %s" % k)
+            common[k] = cp.get("sgb-feed", k)
+    for sec in cp.sections():
+        if not sec.startswith("source:"):
+            continue
+        name = sec[len("source:"):].strip()
+        if not NAME_RE.match(name) or name == "misp":
+            raise SyncError("config error: invalid source name [%s]" % sec)
+        if cp.get(sec, "type", fallback="").strip() != "sgb-feed":
+            raise SyncError("config error: [%s] type must be sgb-feed" % sec)
+        f = dict(common)
+        for k in cp.options(sec):
+            if k in ("type", "file", "kind"):
+                continue
+            if k not in FEED_DEFAULTS:
+                raise SyncError("config error: unknown option [%s] %s" % (sec, k))
+            f[k] = cp.get(sec, k)
+        f["name"] = name
+        f["file"] = cp.get(sec, "file", fallback="").strip()
+        f["kind"] = cp.get(sec, "kind", fallback="").strip()
+        try:
+            f["timeout"] = int(f["timeout"])
+            f["retries"] = int(f["retries"])
+            f["retry_interval"] = float(f["retry_interval"])
+            f["min_keep_ratio"] = float(f["min_keep_ratio"])
+            f["min_previous"] = int(f["min_previous"])
+            f["rank"] = int(f["rank"])
+        except ValueError as exc:
+            raise SyncError("config error: [%s] %s" % (sec, exc))
+        f["base_url"] = str(f["base_url"]).strip().rstrip("/")
+        f["ca_file"] = str(f["ca_file"]).strip()
+        f["watch_kinds"] = [t.strip() for t in str(f["watch_kinds"]).split(",") if t.strip()]
+        if not f["file"] or "/" in f["file"] or f["kind"] not in FEED_KINDS:
+            raise SyncError("config error: [%s] needs file = <name> and kind = domain|ip" % sec)
+        if not f["base_url"].lower().startswith(("https://", "http://")):
+            raise SyncError("config error: [%s] base_url must be http(s)://..." % sec)
+        if (f["timeout"] < 1 or f["retries"] < 0 or f["retry_interval"] < 0
+                or not 0 < f["min_keep_ratio"] <= 1 or f["min_previous"] < 0
+                or not 1 <= f["rank"] <= 9):
+            raise SyncError("config error: [%s] timeout >= 1, retries >= 0, "
+                            "retry_interval >= 0, 0 < min_keep_ratio <= 1, 1 <= rank <= 9" % sec)
+        feeds[name] = f
+    return feeds
 
 
 def read_key(path, prompt=False):
@@ -569,7 +649,7 @@ def add_warning(result, text):
 RELOAD_CODE = (
     "import asyncio, json\n"
     "from wazuh.core.analysis import send_reload_ruleset_msg\n"
-    "r = asyncio.run(send_reload_ruleset_msg({'name': 'misp-ioc-sync', 'module': 'framework'}))\n"
+    "r = asyncio.run(send_reload_ruleset_msg({'name': 'ioc-feed-sync', 'module': 'framework'}))\n"
     "print(json.dumps({'ok': bool(r.is_ok()), 'message': str(r.message), "
     "'warnings': list(r.warnings), 'errors': list(r.errors)}))\n"
 )
@@ -690,52 +770,218 @@ def fetch_kind(cfg, key, args, result, kind):
     return tier_data
 
 
-def plan_kind(cfg, result, kind, tier_sets, problems, payload):
-    """Dedupe t2 against t1, render list files, apply the shrink guard."""
-    spec = KINDS[kind]
-    overlap = set(tier_sets["t2"]) & set(tier_sets["t1"])
-    tier_sets["t2"] = {k: v for k, v in tier_sets["t2"].items() if k not in tier_sets["t1"]}
-    result["overlap_removed_from_t2" if kind == "ip"
-           else "domain_overlap_removed_from_t2"] = len(overlap)
-    for tier, _p in TIERS:
-        path = os.path.join(cfg["list_dir"], "%s-%s" % (cfg[spec["prefix_key"]], tier))
-        ordered = sorted(tier_sets[tier], key=spec["sort"])
-        content = "".join("%s:%s\n" % (x, tier_sets[tier][x]) for x in ordered).encode("utf-8")
-        payload[(kind, tier)] = (path, content)
-        new_n = len(ordered)
-        prev_n = count_lines(path)
-        t = result[spec["tiers_key"]][tier]
-        t["written"] = new_n
-        t["previous"] = prev_n
-        label = "%s %s" % (kind, tier)
-        if new_n == 0:
-            problems.append("%s: export is empty, refusing to write" % label)
-        elif (prev_n is not None and prev_n >= cfg[spec["min_key"]]
-              and new_n < prev_n * cfg["min_keep_ratio"]):
-            problems.append("%s: shrink guard, %d -> %d entries (limit %.0f%% of previous)"
-                            % (label, prev_n, new_n, cfg["min_keep_ratio"] * 100))
+def misp_prepare(cfg, args, status):
+    """MISP source, before any query: read the API key. Returns the source context."""
+    key, warn = read_key(cfg["key_file"], prompt=args.prompt_key)
+    if warn:
+        add_warning(status, warn)
+    return key
 
 
-def run_sync(cfg, key, args, result):
-    """Fills `result` in place, so partial numbers survive a failure."""
-    result["queries"] = []
+def misp_outputs(cfg, key, args, result):
+    """MISP source: query both kinds and tiers, then return the list outputs.
+
+    MISP-specific step: an indicator present in both tiers is kept in t1 only."""
     kinds = ["ip"] + (["domain"] if cfg["domains"] else [])
     fetched = {k: fetch_kind(cfg, key, args, result, k) for k in kinds}
+    outputs = []
+    for kind in kinds:
+        spec = KINDS[kind]
+        tier_sets = fetched[kind]
+        overlap = set(tier_sets["t2"]) & set(tier_sets["t1"])
+        tier_sets["t2"] = {k: v for k, v in tier_sets["t2"].items() if k not in tier_sets["t1"]}
+        result["overlap_removed_from_t2" if kind == "ip"
+               else "domain_overlap_removed_from_t2"] = len(overlap)
+        for tier, _p in TIERS:
+            outputs.append({
+                "kind": kind, "tier": tier, "rank": 1 if tier == "t1" else 3,
+                "label": "%s %s" % (kind, tier),
+                "path": os.path.join(cfg["list_dir"], "%s-%s" % (cfg[spec["prefix_key"]], tier)),
+                "entries": tier_sets[tier],
+                "sort": spec["sort"],
+                "min_previous": cfg[spec["min_key"]],
+                "keep_ratio": cfg["min_keep_ratio"],
+                "record": result[spec["tiers_key"]][tier],
+            })
+    return outputs
 
+
+# --------------------------------------------------------------------------
+# source type "sgb-feed": one file of the sgb-feed publisher (flat list, one
+# FQDN or IPv4 per line, described by /feed/index.json) = one source = one list.
+# Vendor model: each feed URL is its own source with its own status (Splunk ES
+# URL-based sources, FortiSIEM feeds, QRadar reference sets); each run replaces
+# the list completely (FortiSIEM "Full"); invalid lines are dropped and counted
+# (Microsoft Sentinel: import the valid entries, report the invalid ones);
+# retries/retry_interval/timeout as in Splunk ES. On any failure nothing is
+# written and the last good list stays (vendors do not document this case;
+# same behavior as a firewall external dynamic list).
+# --------------------------------------------------------------------------
+TRANSIENT_HTTP = (500, 502, 503, 504)
+
+
+def feed_get(feed, url, sleep=time.sleep):
+    """GET with retries for transient errors (connection, timeout, HTTP 5xx).
+    Returns (bytes, attempts). Other HTTP errors fail at once."""
+    ctx = None
+    if url.lower().startswith("https"):
+        ctx = ssl.create_default_context(cafile=feed["ca_file"] or None)
+    attempts, last = 0, None
+    while attempts <= feed["retries"]:
+        if attempts:
+            sleep(feed["retry_interval"])
+        attempts += 1
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "%s/%s" % (PROG, __version__)})
+            with urllib.request.urlopen(req, timeout=feed["timeout"], context=ctx) as resp:
+                return resp.read(), attempts
+        except urllib.error.HTTPError as exc:
+            if exc.code not in TRANSIENT_HTTP:
+                raise SyncError("HTTP %s for %s" % (exc.code, url))
+            last = "HTTP %s" % exc.code
+        except (urllib.error.URLError, OSError) as exc:
+            last = str(getattr(exc, "reason", None) or exc)
+    raise SyncError("%s failed after %d attempts: %s" % (url, attempts, last))
+
+
+def feed_index(feed, result):
+    raw, attempts = feed_get(feed, feed["base_url"] + "/index.json")
+    result["feed"]["requests"] += attempts
+    try:
+        idx = json.loads(raw.decode("utf-8"))
+        entries = {e["name"]: e for e in idx["feeds"]}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SyncError("index.json is not in the expected format: %s" % exc)
+    return idx, entries
+
+
+def unconfigured(cfg, feed, entries):
+    """Full-scope files of the watched kinds that no configured source of this
+    publisher reads (a new part would otherwise be silently missing)."""
+    known = {f["file"] for f in cfg["feeds"].values() if f["base_url"] == feed["base_url"]}
+    return sorted(n for n, e in entries.items()
+                  if e.get("scope") == "tam" and e.get("kind") in feed["watch_kinds"]
+                  and n not in known)
+
+
+def sgb_prepare(cfg, args, status):
+    return cfg["feeds"][args.source]
+
+
+def sgb_outputs(cfg, feed, args, result):
+    name, fname = feed["name"], feed["file"]
+    info = {"file": fname, "kind": feed["kind"], "requests": 0, "rounds": 0}
+    result["feed"] = info
+    for rnd in (1, 2):
+        info["rounds"] = rnd
+        _idx, e1 = feed_index(feed, result)
+        if fname not in e1:
+            raise SyncError("%s is not listed in index.json" % fname)
+        meta = e1[fname]
+        if meta.get("kind") != feed["kind"]:
+            raise SyncError("%s is kind %r in index.json, configured as %r"
+                            % (fname, meta.get("kind"), feed["kind"]))
+        raw, attempts = feed_get(feed, feed["base_url"] + "/" + fname)
+        info["requests"] += attempts
+        _idx, e2 = feed_index(feed, result)
+        same = (fname in e2 and e2[fname].get("updated") == meta.get("updated")
+                and e2[fname].get("lines") == meta.get("lines"))
+        if same:
+            break
+        if rnd == 2:
+            raise SyncError("%s changed twice while it was downloaded" % fname)
+    info["updated"] = meta.get("updated")
+    info["lines_index"] = meta.get("lines")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SyncError("%s is not valid UTF-8" % fname)
+    lines = text.splitlines()
+    info["lines_downloaded"] = len(lines)
+    info["bytes"] = len(raw)
+    if not isinstance(meta.get("lines"), int) or len(lines) != meta["lines"]:
+        raise SyncError("%s: %d lines downloaded, index.json says %s"
+                        % (fname, len(lines), meta.get("lines")))
+    missing = unconfigured(cfg, feed, e2)
+    if missing:
+        result["unconfigured_feeds"] = missing
+        add_warning(result, "index.json lists full-scope files no source reads: %s"
+                    % ", ".join(missing))
+    if feed["kind"] == "domain":
+        items, stats = parse_domains(text)
+        entries = {d: "domain" for d in items}
+        sort = lambda x: x  # noqa: E731
+    else:
+        items, stats = parse_ips(text)
+        entries = {ip: "" for ip in items}
+        sort = lambda x: int(ipaddress.ip_address(x))  # noqa: E731
+    info["parsed"] = stats
+    result["list"] = {}
+    return [{
+        "kind": feed["kind"], "tier": "", "rank": feed["rank"],
+        "label": name,
+        "path": os.path.join(cfg["list_dir"], name),
+        "entries": entries,
+        "sort": sort,
+        "min_previous": feed["min_previous"],
+        "keep_ratio": feed["min_keep_ratio"],
+        "record": result["list"],
+    }]
+
+
+# Source types: "prepare" runs before the status gets its query list (key
+# reading for MISP), "outputs" fetches and returns the list outputs. The writer
+# below is shared. "misp" is built in; sgb-feed sources come from the config.
+SOURCES = {
+    "misp": {"prepare": misp_prepare, "outputs": misp_outputs},
+}
+SOURCE_TYPES = {
+    "sgb-feed": {"prepare": sgb_prepare, "outputs": sgb_outputs},
+}
+
+
+def source_handler(cfg, name):
+    if name in SOURCES:
+        return SOURCES[name]
+    if name in cfg.get("feeds", {}):
+        return SOURCE_TYPES["sgb-feed"]
+    return None
+
+
+# --------------------------------------------------------------------------
+# shared list writer (any source)
+# --------------------------------------------------------------------------
+def plan_outputs(outputs):
+    """Render each list file and apply the empty/shrink guard. Returns the problems."""
     problems = []
-    payload = {}
-    for k in kinds:
-        plan_kind(cfg, result, k, fetched[k], problems, payload)
+    for o in outputs:
+        ordered = sorted(o["entries"], key=o["sort"])
+        o["content"] = "".join("%s:%s\n" % (x, o["entries"][x]) for x in ordered).encode("utf-8")
+        new_n = len(ordered)
+        prev_n = count_lines(o["path"])
+        o["record"]["written"] = new_n
+        o["record"]["previous"] = prev_n
+        if new_n == 0:
+            problems.append("%s: export is empty, refusing to write" % o["label"])
+        elif (prev_n is not None and prev_n >= o["min_previous"]
+              and new_n < prev_n * o["keep_ratio"]):
+            problems.append("%s: shrink guard, %d -> %d entries (limit %.0f%% of previous)"
+                            % (o["label"], prev_n, new_n, o["keep_ratio"] * 100))
+    return problems
+
+
+def write_outputs(cfg, args, result, outputs):
+    """Write only the changed lists (atomic), then hot-reload once. Nothing is
+    written unless every list passed the guard."""
+    problems = plan_outputs(outputs)
     if problems:
         raise SyncError("; ".join(problems))
 
     any_changed = False
-    for k in kinds:
-        for tier, _p in TIERS:
-            path, content = payload[(k, tier)]
-            changed = read_bytes(path) != content
-            result[KINDS[k]["tiers_key"]][tier]["changed"] = changed
-            any_changed = any_changed or changed
+    for o in outputs:
+        changed = read_bytes(o["path"]) != o["content"]
+        o["record"]["changed"] = changed
+        any_changed = any_changed or changed
     result["changed"] = any_changed
     result["list_files"] = []
 
@@ -745,12 +991,10 @@ def run_sync(cfg, key, args, result):
         return
     if not os.path.isdir(cfg["list_dir"]):
         raise SyncError("list directory does not exist: %s" % cfg["list_dir"])
-    for k in kinds:
-        for tier, _p in TIERS:
-            path, content = payload[(k, tier)]
-            if result[KINDS[k]["tiers_key"]][tier]["changed"]:
-                atomic_write(path, content, cfg["list_dir"])
-                result["list_files"].append(path)
+    for o in outputs:
+        if o["record"]["changed"]:
+            atomic_write(o["path"], o["content"], cfg["list_dir"])
+            result["list_files"].append(o["path"])
     if not any_changed:
         result["reload"] = "skipped: no list changed"
     elif cfg["reload"] == "hot":
@@ -759,10 +1003,50 @@ def run_sync(cfg, key, args, result):
         result["reload"] = "not requested (reload = none)"
 
 
+CATALOG_DIR = "ioc-feed-sync.d"
+
+
+def write_catalog(cfg, args, result, source, outputs):
+    """Source catalog for consumers that search every list of a kind (custom-ioc-domain):
+    <list_dir>/ioc-feed-sync.d/<source>.json names this source's lists. One file per
+    source, written atomically, so parallel source runs never touch each other's file.
+    Written after the lists, rewritten only when its content changes."""
+    doc = {"source": source, "lists": [
+        {"list": os.path.basename(o["path"]), "kind": o["kind"], "tier": o["tier"], "rank": o["rank"]}
+        for o in outputs]}
+    content = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    d = os.path.join(cfg["list_dir"], CATALOG_DIR)
+    path = os.path.join(d, source + ".json")
+    if args.dry_run:
+        result["catalog"] = "skipped: dry run"
+        return
+    if read_bytes(path) == content:
+        result["catalog"] = "unchanged"
+        return
+    if not os.path.isdir(d):
+        os.mkdir(d, 0o750)
+        try:
+            st = os.stat(cfg["list_dir"])
+            os.chown(d, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+    atomic_write(path, content, cfg["list_dir"])
+    result["catalog"] = "written"
+
+
+def run_sync(cfg, ctx, args, result, source="misp"):
+    """Fills `result` in place, so partial numbers survive a failure."""
+    if source == "misp":
+        result["queries"] = []
+    outputs = source_handler(cfg, source)["outputs"](cfg, ctx, args, result)
+    write_outputs(cfg, args, result, outputs)
+    write_catalog(cfg, args, result, source, outputs)
+
+
 def print_summary(status):
     out = sys.stdout
-    out.write("misp-ioc-sync %s: %s%s\n" % (
-        __version__, status.get("result", "?").upper(),
+    out.write("ioc-feed-sync %s [%s]: %s%s\n" % (
+        __version__, status.get("source", "?"), status.get("result", "?").upper(),
         " (dry run)" if status.get("dry_run") else ""))
     if status.get("error"):
         out.write("  error: %s\n" % status["error"])
@@ -800,6 +1084,19 @@ def print_summary(status):
     if "domain_overlap_removed_from_t2" in status:
         out.write("  domain overlap removed from t2: %s\n"
                   % status["domain_overlap_removed_from_t2"])
+    fd = status.get("feed")
+    if fd:
+        out.write("  feed %s (%s): updated=%s lines index=%s downloaded=%s bytes=%s "
+                  "requests=%s rounds=%s\n" % (
+                      fd.get("file"), fd.get("kind"), fd.get("updated"), fd.get("lines_index"),
+                      fd.get("lines_downloaded"), fd.get("bytes"), fd.get("requests"),
+                      fd.get("rounds")))
+        if fd.get("parsed"):
+            out.write("  parsed: %s\n" % ", ".join("%s=%s" % kv for kv in sorted(fd["parsed"].items())))
+    if status.get("list"):
+        t = status["list"]
+        out.write("  list: written=%s previous=%s changed=%s\n"
+                  % (t.get("written"), t.get("previous"), t.get("changed")))
     for f in status.get("list_files", []):
         out.write("  wrote %s\n" % f)
     if status.get("reload"):
@@ -813,10 +1110,17 @@ def compact_for_wazuh(status):
     """One small JSON object for the command module. 'result' is used instead of
     'status' because 'status' is a reserved static field name in Wazuh decoders.
     The IP fields keep their v0.3 names; domain fields are additive."""
-    keys = ("ts", "program", "version", "result", "error", "dry_run", "duration_s",
+    keys = ("ts", "program", "source", "version", "result", "error", "dry_run", "duration_s",
             "changed", "reload", "overlap_removed_from_t2",
-            "domain_overlap_removed_from_t2", "warnings")
+            "domain_overlap_removed_from_t2", "warnings", "unconfigured_feeds", "catalog")
     out = {k: status[k] for k in keys if k in status}
+    if status.get("list"):
+        out["list"] = {k: status["list"][k] for k in ("written", "previous", "changed")
+                       if k in status["list"]}
+    if status.get("feed"):
+        out["feed"] = {k: status["feed"][k] for k in ("file", "updated", "lines_index",
+                                                       "lines_downloaded", "requests", "rounds")
+                       if k in status["feed"]}
     for src, prefix, nested in (("tiers", "", "tiers"), ("domain_tiers", "domain_", "domain_tiers")):
         tiers = {}
         for tier, t in status.get(src, {}).items():
@@ -829,7 +1133,7 @@ def compact_for_wazuh(status):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="MISP -> Wazuh CDB IP and domain list sync")
+    ap = argparse.ArgumentParser(description="Threat-intelligence feeds -> Wazuh CDB list sync")
     ap.add_argument("--config", default=None,
                     help="optional config file (default: %s if it exists, else built-in "
                          "defaults)" % DEFAULT_CONF)
@@ -843,21 +1147,26 @@ def main(argv=None):
     ap.add_argument("--wazuh", action="store_true",
                     help="print ONE compact JSON status line to stdout (for the Wazuh "
                          "command module) instead of the readable summary")
+    ap.add_argument("--source", default="misp",
+                    help="source to sync: misp, or a [source:<name>] from the config "
+                         "(default: misp)")
     ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
     args = ap.parse_args(argv)
 
     started = time.time()
     status = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-              "program": PROG, "version": __version__, "dry_run": bool(args.dry_run)}
+              "program": PROG, "source": args.source, "version": __version__,
+              "dry_run": bool(args.dry_run)}
     status_log = FALLBACK_STATUS_LOG
     rc = 0
     try:
         cfg = load_config(args.config or DEFAULT_CONF, explicit=bool(args.config))
         status_log = cfg["status_log"]
-        key, warn = read_key(cfg["key_file"], prompt=args.prompt_key)
-        if warn:
-            add_warning(status, warn)
-        run_sync(cfg, key, args, status)
+        if source_handler(cfg, args.source) is None:
+            ap.error("argument --source: invalid choice: %r (choose from %s)"
+                     % (args.source, ", ".join(["misp"] + sorted(cfg["feeds"]))))
+        ctx = source_handler(cfg, args.source)["prepare"](cfg, args, status)
+        run_sync(cfg, ctx, args, status, args.source)
         status["result"] = "ok"
     except ReloadError as exc:
         status["result"] = "error"

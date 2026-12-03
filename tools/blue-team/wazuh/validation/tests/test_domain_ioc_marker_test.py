@@ -287,11 +287,12 @@ check("11a accept --add is idempotent", "nothing changed" in out2 and open(ta + 
 def A(ts, rid, **kw):
     dat = {}
     if "q" in kw: dat = {"win": {"eventdata": {"queryName": kw["q"]}}}
-    if "mq" in kw: dat = {"misp_domain": {"query": kw["mq"], "tier": "t1"}}
+    if "mq" in kw: dat = {"ioc_domain": {"query": kw["mq"], "list": "misp-domain-t1"}}
+    if "oq" in kw: dat = {"misp_domain": {"query": kw["oq"], "tier": "t1"}}     # events of the old custom-misp-domain
     return {"timestamp": "2026-10-07T15:00:%02d.000+0300" % ts, "rule": {"id": rid}, "agent": {"name": "CLT601"}, "data": dat}
 good = [
  A(1, "100320", q=d), A(2, "100160", q=u.upper()), A(2, "100322", mq=u.upper()), A(3, "100160", q=d + "."), A(3, "100322", mq=d + "."),
- A(4, "100160", q="www." + d), A(4, "100322", mq="www." + d), A(5, "100160", q="a.b." + d), A(5, "100322", mq="a.b." + d),
+ A(4, "100160", q="www." + d), A(4, "100322", oq="www." + d), A(5, "100160", q="a.b." + d), A(5, "100322", mq="a.b." + d),
  A(6, "100160", q="x" + d), A(7, "100160", q=d + ".attacker.example"), A(8, "100320", q=h), A(9, "100160", q="www." + h),
  A(10, "100321", q=t2n), A(11, "100160", q="www." + t2n), A(11, "100323", mq="www." + t2n), A(12, "100160", q="\u0130OC-TEST-A5-D.EXAMPLE"),
 ]
@@ -307,12 +308,13 @@ with open(ta + "/alerts.json", "w") as fh:
 rc, out, err = run(ta, "--report", "--tag", "a5", "--scenario", "accept")
 check("11c IOC rule on a name that must not match -> FAIL, rc 1", rc == 1 and "1 FAIL" in out and "must NOT match: 100322" in out, out)
 # missing variant and a script failure
-part = [a for a in good if not (a["rule"]["id"] == "100322" and a["data"].get("misp_domain", {}).get("query") == "www." + d)]
+part = [a for a in good if not (a["rule"]["id"] == "100322" and a["data"].get("ioc_domain", {}).get("query") == "a.b." + d)]
 part.append(A(30, "100324", q=""))
 with open(ta + "/alerts.json", "w") as fh:
     for a in part: fh.write(json.dumps(a) + "\n")
 rc, out, err = run(ta, "--report", "--tag", "a5", "--scenario", "accept")
 check("11d expected IOC rule missing -> FAIL; script failures counted; rc 1", rc == 1 and "expected 100322, got 100160" in out and "(rule 100324) in alerts.json: 1" in out, out)
+check("11f report reads the queried name from ioc_domain (new) and misp_domain (older events)", "rule 100322  agent=CLT601  queryName=" + u.upper() in out and "rule 100322  agent=CLT601  queryName=www." + d in out, out)
 # cleanup removes the typed markers of the tag and nothing else
 rc, out, err = run(ta, "--cleanup", "--tag", "a5")
 c1 = open(ta + "/lists/misp-domain-t1", "rb").read(); c2 = open(ta + "/lists/misp-domain-t2", "rb").read()
@@ -340,32 +342,39 @@ check("12c the list is written in a LATER second than its .cdb (so a reload reco
 
 # 12d a running sync blocks --add
 tsr, *_ = mk()
-fp = tsr + "/proc"; os.makedirs(fp + "/4242"); open(fp + "/4242/cmdline", "wb").write(b"/usr/bin/python3\0/usr/local/sbin/misp_ioc_sync.py\0--wazuh\0")
+fp = tsr + "/proc"; os.makedirs(fp + "/4242"); open(fp + "/4242/cmdline", "wb").write(b"/usr/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0--source\0misp\0--wazuh\0")
+os.makedirs(fp + "/4250"); open(fp + "/4250/cmdline", "wb").write(b"/usr/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0--source\0sgb-feed-domain-part1\0--wazuh\0")
 os.makedirs(fp + "/1"); open(fp + "/1/cmdline", "wb").write(b"/sbin/init\0")
 before = (open(tsr + "/lists/misp-domain-t1", "rb").read(), open(tsr + "/lists/misp-domain-t2", "rb").read())
 cmd = [sys.executable, SCRIPT, "--add", "--tag", "a8", "--scenario", "accept", "--lists-dir", tsr + "/lists", "--backup-dir", tsr + "/bak", "--reload-python", tsr + "/py", "--proc-root", fp]
 p = subprocess.run(cmd, capture_output=True, text=True)
-check("12d sync running -> STOP, rc 5, nothing written", p.returncode == 5 and "STOP: misp_ioc_sync.py is running" in p.stdout and "pid 4242" in p.stdout and (open(tsr + "/lists/misp-domain-t1", "rb").read(), open(tsr + "/lists/misp-domain-t2", "rb").read()) == before and not os.path.exists(tsr + "/reload.called"), p.stdout)
+check("12d MISP sync running -> STOP, rc 5, nothing written (the sgb-feed run is not named)", p.returncode == 5 and "STOP: ioc_feed_sync.py --source misp is running" in p.stdout and "pid 4242" in p.stdout and "4250" not in p.stdout and (open(tsr + "/lists/misp-domain-t1", "rb").read(), open(tsr + "/lists/misp-domain-t2", "rb").read()) == before and not os.path.exists(tsr + "/reload.called"), p.stdout)
 shutil.rmtree(fp); os.makedirs(fp + "/1"); open(fp + "/1/cmdline", "wb").write(b"/sbin/init\0")
+os.makedirs(fp + "/4250"); open(fp + "/4250/cmdline", "wb").write(b"/usr/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0--source\0sgb-feed-domain-part1\0--wazuh\0")
 p = subprocess.run(cmd, capture_output=True, text=True)
-check("12d no sync running -> --add proceeds", p.returncode == 0 and "reload ok" in p.stdout, p.stdout)
+check("12d only an sgb-feed sync running -> --add proceeds", p.returncode == 0 and "reload ok" in p.stdout, p.stdout)
 cmdd = [sys.executable, SCRIPT, "--diagnose", "--tag", "a8", "--lists-dir", tsr + "/lists", "--ossec-root", tsr + "/root", "--ossec-log", tsr + "/o.log", "--sync-log", tsr + "/s.log", "--proc-root", fp]
 check("12d diagnose says no sync running", "sync run in progress right now: no" in subprocess.run(cmdd, capture_output=True, text=True).stdout)
-os.makedirs(fp + "/4243"); open(fp + "/4243/cmdline", "wb").write(b"python3\0misp_ioc_sync.py\0")
+os.makedirs(fp + "/4243"); open(fp + "/4243/cmdline", "wb").write(b"python3\0ioc_feed_sync.py\0")
 check("12d diagnose says YES when one is running", "sync run in progress right now: YES (pid 4243)" in subprocess.run(cmdd, capture_output=True, text=True).stdout)
 
 # 12e what counts as "the sync is running" (no false alarms from shells, grep, editors)
 import importlib.util
 sp = importlib.util.spec_from_file_location("mt", SCRIPT); mt = importlib.util.module_from_spec(sp); sp.loader.exec_module(mt)
 cases = [
- (b"/usr/bin/python3\0/usr/local/sbin/misp_ioc_sync.py\0--wazuh\0", True, "the wodle command"),
- (b"python3\0/home/wazuh/misp_ioc_sync_v051.py\0--dry-run\0", True, "a manual run of a renamed copy"),
- (b"/var/ossec/framework/python/bin/python3\0/usr/local/sbin/misp_ioc_sync.py\0", True, "run with Wazuh's python"),
- (b"sh\0-c\0cp -p /usr/local/sbin/misp_ioc_sync.py /root/x && python3 domain_ioc_marker_test.py\0", False, "a shell whose -c text mentions the script"),
- (b"grep\0misp_ioc_sync.py\0notes.txt\0", False, "grep"),
- (b"vim\0/usr/local/sbin/misp_ioc_sync.py\0", False, "an editor"),
- (b"python3\0domain_ioc_marker_test.py\0--sync-log\0/var/log/misp-ioc-sync.log\0", False, "this very tool"),
- (b"sudo\0python3\0/usr/local/sbin/misp_ioc_sync.py\0", False, "the sudo parent (its python3 child is the one counted)"),
+ (b"/usr/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0--source\0misp\0--wazuh\0", True, "the MISP wodle command"),
+ (b"/usr/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0--wazuh\0", True, "no --source (the default is misp)"),
+ (b"python3\0/usr/local/sbin/ioc_feed_sync.py\0--source=misp\0--dry-run\0", True, "--source=misp"),
+ (b"python3\0/home/wazuh/ioc_feed_sync_v120.py\0--dry-run\0", True, "a manual run of a renamed copy"),
+ (b"/var/ossec/framework/python/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0", True, "run with Wazuh's python"),
+ (b"/usr/bin/python3\0/usr/local/sbin/ioc_feed_sync.py\0--source\0sgb-feed-domain-part1\0--wazuh\0", False, "an sgb-feed source (does not touch the MISP lists)"),
+ (b"python3\0/usr/local/sbin/ioc_feed_sync.py\0--source=sgb-feed-ip-part1\0", False, "--source=<sgb-feed source>"),
+ (b"/usr/bin/python3\0/usr/local/sbin/misp_ioc_sync.py\0--wazuh\0", False, "the retired misp_ioc_sync.py"),
+ (b"sh\0-c\0cp -p /usr/local/sbin/ioc_feed_sync.py /root/x && python3 domain_ioc_marker_test.py\0", False, "a shell whose -c text mentions the script"),
+ (b"grep\0ioc_feed_sync.py\0notes.txt\0", False, "grep"),
+ (b"vim\0/usr/local/sbin/ioc_feed_sync.py\0", False, "an editor"),
+ (b"python3\0domain_ioc_marker_test.py\0--sync-log\0/var/log/ioc-feed-sync.log\0", False, "this very tool"),
+ (b"sudo\0python3\0/usr/local/sbin/ioc_feed_sync.py\0", False, "the sudo parent (its python3 child is the one counted)"),
  (b"", False, "empty cmdline (kernel thread)"),
 ]
 for cmdline, expected, label in cases:
@@ -378,18 +387,25 @@ def diag(tdir, tag="a5", extra=()):
     p = subprocess.run(cmd, capture_output=True, text=True); return p.returncode, p.stdout
 td, *_ = mk()
 for sub in ("root/integrations", "root/etc/rules", "root/logs"): os.makedirs(td + "/" + sub)
-open(td + "/root/etc/ossec.conf", "w").write("<ossec_config><integration><name>custom-misp-domain</name></integration></ossec_config>")
+open(td + "/root/etc/ossec.conf", "w").write("<ossec_config><integration><name>custom-ioc-domain</name></integration></ossec_config>")
 open(td + "/root/etc/rules/local_rules.xml", "w").write('<rule id="100322"/><rule id="100323"/><rule id="100324"/>')
-open(td + "/root/integrations/custom-misp-domain", "w").write("#!/bin/sh\n"); os.chmod(td + "/root/integrations/custom-misp-domain", 0o750)
-open(td + "/root/logs/integrations.log", "w").write("2026-10-07 15:00:00 custom-misp-domain: FAILED: OSError: boom\n2026-10-07 15:00:01 other-integration: fine\n")
-open(td + "/ossec.log", "w").write("2026/10/07 15:30:00 wazuh-analysisd: INFO: Reloading ruleset\n2026/10/07 15:31:00 wazuh-integratord: ERROR: While running custom-misp-domain -> integrations. Output: boom\n2026/10/07 15:32:00 wazuh-integratord: ERROR: webhook_SECRETUUID never printed\n")
-open(td + "/sync.log", "w").write(json.dumps({"ts": "2026-10-07T15:20:00+03:00", "version": "0.5.1", "result": "ok", "changed": True, "reload": "ok", "dry_run": False}) + "\nnot json\n")
+open(td + "/root/integrations/custom-ioc-domain", "w").write("#!/bin/sh\n"); os.chmod(td + "/root/integrations/custom-ioc-domain", 0o750)
+open(td + "/root/logs/integrations.log", "w").write("2026-10-07 15:00:00 custom-ioc-domain: FAILED: OSError: boom\n2026-10-07 15:00:01 other-integration: fine\n")
+open(td + "/ossec.log", "w").write("2026/10/07 15:30:00 wazuh-analysisd: INFO: Reloading ruleset\n2026/10/07 15:31:00 wazuh-integratord: ERROR: While running custom-ioc-domain -> integrations. Output: boom\n2026/10/07 15:32:00 wazuh-integratord: ERROR: webhook_SECRETUUID never printed\n")
+open(td + "/sync.log", "w").write(json.dumps({"ts": "2026-10-07T15:20:00+03:00", "version": "0.5.1", "result": "ok", "changed": True, "reload": "ok", "dry_run": False}) + "\nnot json\n"
+                                   + json.dumps({"ts": "2026-12-03T10:00:05+03:00", "source": "misp", "version": "1.2.0", "result": "ok", "changed": False, "reload": "skipped: no list changed", "dry_run": False}) + "\n"
+                                   + json.dumps({"ts": "2026-12-03T11:17:00+03:00", "source": "sgb-feed-domain-part1", "version": "1.2.0", "result": "error", "changed": False, "reload": "x", "dry_run": False}) + "\n")
+os.makedirs(td + "/lists/ioc-feed-sync.d")
+open(td + "/lists/ioc-feed-sync.d/misp.json", "w").write(json.dumps({"source": "misp", "lists": [{"list": "misp-ip-t1", "kind": "ip", "tier": "t1", "rank": 1}, {"list": "misp-domain-t1", "kind": "domain", "tier": "t1", "rank": 1}, {"list": "misp-domain-t2", "kind": "domain", "tier": "t2", "rank": 3}]}))
 # (a) markers wiped from the list
 rc, out = diag(td); print(out)
 check("13a no marker in the list -> says so (sync rewrote it / add failed)", "marker lines in the list file: 0" in out and "holds no marker" in out, out)
-check("13a integration state shown: script, ossec.conf, rules", "script: present, mode 750" in out and "custom-misp-domain x1" in out and 'id="100322"' in out, out)
-check("13a sync runs and reload times shown", "result=ok changed=True reload=ok" in out and "last ruleset reloads: 2026/10/07 15:30:00" in out, out)
-check("13a only custom-misp-domain log lines, webhook text never printed", "FAILED: OSError: boom" in out and "other-integration" not in out and "SECRETUUID" not in out, out)
+check("13a integration state shown: script, ossec.conf, rules", "script: present, mode 750" in out and "custom-ioc-domain x1" in out and 'id="100322"' in out, out)
+check("13a MISP sync runs (old lines without source and new misp lines) and reload times shown, other sources hidden",
+      "result=ok changed=True reload=ok" in out and "v1.2.0 result=ok changed=False" in out and "sgb-feed" not in out and "result=error" not in out
+      and "1 unparsable line(s) skipped" in out and "last ruleset reloads: 2026/10/07 15:30:00" in out, out)
+check("13a only custom-ioc-domain log lines, webhook text never printed", "FAILED: OSError: boom" in out and "other-integration" not in out and "SECRETUUID" not in out, out)
+check("13a catalog names both MISP domain lists -> fine", "misp.json domain lists: misp-domain-t1, misp-domain-t2" in out and "searches both MISP domain lists" in out, out)
 # (b) in the list but not compiled
 open(td + "/lists/misp-domain-t1", "ab").write(b"ioc-test-a5-d.example:domain\n"); cdb(td, "t1", b"evil-one.com\0")
 rc, out = diag(td)
@@ -400,7 +416,10 @@ now = _t.time() + 5; os.utime(td + "/lists/misp-domain-t1.cdb", (now, now))
 rc, out = diag(td)
 check("13c in both -> fine", "markers in the .cdb: 1" in out and "-> fine" in out, out)
 rc, out = diag(mk()[0], extra=("--ossec-root", "/nonexistent"))
-check("13d missing files are reported, not a crash", rc == 0 and "script: MISSING" in out and "cannot read" in out, out)
+check("13d missing files are reported, not a crash", rc == 0 and "script: MISSING" in out and "cannot read" in out and "misp.json: cannot read" in out, out)
+open(td + "/lists/ioc-feed-sync.d/misp.json", "w").write(json.dumps({"source": "misp", "lists": [{"list": "misp-domain-t1", "kind": "domain"}]}))
+rc, out = diag(td)
+check("13e catalog without misp-domain-t2 -> MISSING named", "MISSING misp-domain-t2" in out, out)
 
 print("\nFAILED:" if fails else "\nALL PASSED", fails)
 

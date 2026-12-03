@@ -1,0 +1,215 @@
+#!/var/ossec/framework/python/bin/python3
+# -*- coding: utf-8 -*-
+"""
+custom-ioc-domain  (v1.0)
+
+Wazuh custom integration (integratord runs it once per matching alert). Replaces
+custom-misp-domain v0.1, which knew only the two MISP domain lists.
+
+Input : an alert of rule 100160 (a Sysmon Event 22 DNS query whose name was not an
+        exact, case-identical match on any domain list), as a JSON file, argv[1].
+Output: when the queried name matches one or more domain lists, ONE event is written
+        back to the manager's local queue socket, attributed to the agent that asked.
+        It names every matching list (D3-B: one alert, every source visible) and the
+        primary match. Rules 100322-100326 and 100378-100379 turn it into an alert;
+        rule 100324 reports a script failure.
+
+Which lists: the source catalog written by ioc_feed_sync.py, one JSON file per source
+in /var/ossec/etc/lists/ioc-feed-sync.d/. A new source added to the sync is searched
+without a change here. Lookups use the .cdb file Wazuh compiles for each declared
+list (standard cdb format, constant time per key), never the plain text file.
+
+Matching (language independent, RFC 4343):
+  * case: only the ASCII letters A-Z are folded, never a language-specific mapping.
+  * one trailing dot is ignored.
+  * names with non-ASCII characters go through IDNA to their ASCII form (xn--...),
+    the same transformation the list writer applies.
+  * the full name is looked up first, in any entry type. Then the parent names,
+    always on a label boundary and never down to the bare TLD, but ONLY against
+    entries of type "domain" (a MISP "hostname" entry means that exact host only).
+  * every list is searched; the primary match is the one with the lowest rank
+    (catalog field "rank": MISP tier 1 = 1, other sources = 2, MISP tier 2 = 3, the
+    same order the exact-match rules are tried in), then the catalog order.
+"""
+import json
+import os
+import socket
+import string
+import struct
+import sys
+import time
+
+NAME = "custom-ioc-domain"
+LOCATION = "ioc-domain"
+PWD = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))     # /var/ossec
+LISTS = os.path.join(PWD, "etc", "lists")
+CATALOG = os.path.join(LISTS, "ioc-feed-sync.d")
+SOCKET_ADDR = os.path.join(PWD, "queue", "sockets", "queue")
+LOG_FILE = os.path.join(PWD, "logs", "integrations.log")
+ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def log(msg):
+    try:
+        with open(LOG_FILE, "a") as fh:
+            fh.write("%s %s: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), NAME, msg))
+    except OSError:
+        pass
+
+
+def normalize(name):
+    """ASCII-only case fold, one trailing dot dropped, IDNA for non-ASCII."""
+    n = name.translate(ASCII_FOLD)
+    if n.endswith("."):
+        n = n[:-1]
+    if not n.isascii():
+        try:
+            n = n.encode("idna").decode("ascii").translate(ASCII_FOLD)
+        except UnicodeError:
+            return n, False
+    return n, True
+
+
+def candidates(n):
+    labels = n.split(".")
+    # the name itself, then its parents with at least two labels left
+    return [n] + [".".join(labels[i:]) for i in range(1, len(labels) - 1)]
+
+
+def cdb_hash(key):
+    h = 5381
+    for c in key:
+        h = (((h << 5) + h) ^ c) & 0xffffffff
+    return h
+
+
+def cdb_get(fh, key):
+    """Value for key in a standard (D. J. Bernstein) cdb file, or None."""
+    h = cdb_hash(key)
+    fh.seek((h & 255) * 8)
+    pos, slots = struct.unpack("<II", fh.read(8))
+    if slots == 0:
+        return None
+    start = (h >> 8) % slots
+    for i in range(slots):
+        fh.seek(pos + ((start + i) % slots) * 8)
+        hh, rec = struct.unpack("<II", fh.read(8))
+        if rec == 0:
+            return None
+        if hh == h:
+            fh.seek(rec)
+            klen, vlen = struct.unpack("<II", fh.read(8))
+            if fh.read(klen) == key:
+                return fh.read(vlen)
+    return None
+
+
+def load_catalog():
+    """Domain lists from the per-source catalog files, sorted by rank then name."""
+    lists = []
+    for fname in sorted(os.listdir(CATALOG)):
+        if not fname.endswith(".json"):
+            continue
+        with open(os.path.join(CATALOG, fname), "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        for e in doc.get("lists") or []:
+            if e.get("kind") == "domain" and e.get("list"):
+                lists.append({"list": str(e["list"]), "source": str(doc.get("source") or fname[:-5]),
+                              "tier": str(e.get("tier") or ""), "rank": int(e.get("rank", 2))})
+    lists.sort(key=lambda x: (x["rank"], x["list"]))
+    return lists
+
+
+def entry_type(raw):
+    value = raw.decode("ascii", "replace").strip()
+    return value if value in ("domain", "hostname") else "hostname"      # unknown: exact only
+
+
+def match_all(n, lists, missing):
+    cands = [c.encode("utf-8") for c in candidates(n)]
+    hits = []
+    for lst in lists:
+        path = os.path.join(LISTS, lst["list"] + ".cdb")
+        try:
+            fh = open(path, "rb")
+        except FileNotFoundError:
+            missing.append(lst["list"])
+            continue
+        with fh:
+            for idx, cand in enumerate(cands):
+                raw = cdb_get(fh, cand)
+                if raw is None:
+                    continue
+                typ = entry_type(raw)
+                if idx == 0:
+                    hits.append(dict(lst, matched=cand.decode(), match_kind="exact", entry_type=typ))
+                    break
+                if typ == "domain":
+                    hits.append(dict(lst, matched=cand.decode(), match_kind="suffix", entry_type=typ))
+                    break
+    return hits
+
+
+def send_event(payload, agent):
+    msg = json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    if not agent or agent.get("id") in (None, "", "000"):
+        line = "1:%s:%s" % (LOCATION, msg)
+    else:
+        line = "1:[%s] (%s) %s->%s:%s" % (agent["id"], agent.get("name", "?"),
+                                           agent.get("ip", "any"), LOCATION, msg)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        sock.connect(SOCKET_ADDR)
+        sock.send(line.encode("utf-8"))
+    finally:
+        sock.close()
+
+
+def main(argv):
+    if len(argv) < 2:
+        log("no alert file argument")
+        return 1
+    agent = None
+    try:
+        with open(argv[1], "r", encoding="utf-8") as fh:
+            alert = json.load(fh)
+        agent = alert.get("agent")
+        query = (((alert.get("data") or {}).get("win") or {}).get("eventdata") or {}).get("queryName")
+        if not query or not isinstance(query, str):
+            return 0                                  # not a DNS query alert: nothing to do
+        n, idna_ok = normalize(query)
+        if not n or not idna_ok:
+            return 0                                  # cannot be on a list (lists hold A-labels)
+        lists = load_catalog()
+        if not lists:
+            raise RuntimeError("no domain list in the source catalog %s" % CATALOG)
+        missing = []
+        hits = match_all(n, lists, missing)
+        if missing:
+            log("lists without a compiled .cdb (not declared in ossec.conf?): %s" % ", ".join(missing))
+        if not hits:
+            return 0
+        p = hits[0]
+        send_event({"integration": NAME,
+                    "ioc_domain": {"query": query, "normalized": n,
+                                   "matched": p["matched"], "match_kind": p["match_kind"],
+                                   "entry_type": p["entry_type"], "list": p["list"],
+                                   "source": p["source"], "tier": p["tier"],
+                                   "lists": ",".join(h["list"] for h in hits),
+                                   "match_count": str(len(hits)),
+                                   "source_rule": str((alert.get("rule") or {}).get("id", "")),
+                                   "source_alert": str(alert.get("id", ""))}}, agent)
+        return 0
+    except Exception as exc:                          # fail visible: report, never swallow
+        text = "%s: %s" % (type(exc).__name__, exc)
+        log("FAILED: " + text)
+        try:
+            send_event({"integration": NAME, "ioc_domain_error": text[:300]}, agent)
+            return 0
+        except Exception as exc2:
+            log("FAILED to report the failure: %s: %s" % (type(exc2).__name__, exc2))
+            return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

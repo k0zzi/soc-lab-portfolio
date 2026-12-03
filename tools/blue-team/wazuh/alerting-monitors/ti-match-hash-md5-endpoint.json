@@ -1,5 +1,5 @@
 {
-  "name": "ioc-hash-sha256-t1",
+  "name": "ti-match-hash-md5-endpoint",
   "type": "monitor",
   "monitor_type": "bucket_level_monitor",
   "enabled": true,
@@ -32,36 +32,36 @@
                     "should": [
                       {
                         "terms": {
-                          "ioc_hash.sha256": {
+                          "ioc_hash.md5": {
                             "index": "ioc-hash-slots",
-                            "id": "sha256-1",
+                            "id": "md5-1",
                             "path": "values"
                           }
                         }
                       },
                       {
                         "terms": {
-                          "ioc_hash.sha256": {
+                          "ioc_hash.md5": {
                             "index": "ioc-hash-slots",
-                            "id": "sha256-2",
+                            "id": "md5-2",
                             "path": "values"
                           }
                         }
                       },
                       {
                         "terms": {
-                          "ioc_hash.sha256": {
+                          "ioc_hash.md5": {
                             "index": "ioc-hash-slots",
-                            "id": "sha256-3",
+                            "id": "md5-3",
                             "path": "values"
                           }
                         }
                       },
                       {
                         "terms": {
-                          "ioc_hash.sha256": {
+                          "ioc_hash.md5": {
                             "index": "ioc-hash-slots",
-                            "id": "sha256-4",
+                            "id": "md5-4",
                             "path": "values"
                           }
                         }
@@ -76,7 +76,7 @@
           "aggregations": {
             "g": {
               "terms": {
-                "field": "ioc_hash.sha256",
+                "field": "ioc_hash.md5",
                 "size": 100
               },
               "aggs": {

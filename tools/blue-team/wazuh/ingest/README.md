@@ -6,7 +6,7 @@ the pipeline in [`ioc-hash-normalize.json`](ioc-hash-normalize.json) writes the 
 `ioc_hash.sha1`, `ioc_hash.md5` and `ioc_hash.sha256`. The
 [hash monitors](../alerting-monitors/) compare those fields with the slot documents of the
 [slot writer](../misp-hash-slots/). IMPHASH is not extracted. The pipeline also moves one string field of the
-MISP sync alerts out of the way of a Wazuh object field (see below).
+feed sync alerts out of the way of a Wazuh object field (see below).
 
 ## How it is called
 
@@ -27,8 +27,9 @@ documents). The cause was not established (observed on OpenSearch 2.19.5).
 ## Sync alert field
 
 The pipeline starts with a rename processor that moves `data.program` to `ioc_sync.program`, only when the alert comes
-from the sync script (`location` is `command_misp-ioc-sync`) and the value is a string. The sync script's records
-(rules 100311 and 100312) carry a string in `data.program`, while Wazuh's index template maps `data.program` as an object
+from the feed sync script (`location` starts with `command_ioc-feed-sync-`, one per source; the location of the script
+it replaced, `command_misp-ioc-sync`, is still accepted) and the value is a string. The sync script's records
+(rules 100311 to 100313) carry a string in `data.program`, while Wazuh's index template maps `data.program` as an object
 (the package fields of the system inventory). In the lab the indexer rejected the whole document and Filebeat did not
 retry it, so these records reached `alerts.json` but not the index from 21 Oct to 2 Nov 2026. After the rename the
 records were indexed again (checked with real records on 2 Nov 2026). Rejections of this kind appear as rule 100350 and

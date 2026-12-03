@@ -1,26 +1,42 @@
 # Wazuh Alerting monitors for IOC alerts
 
 Nine bucket-level monitors over `wazuh-alerts-*` (six for IP addresses and domains, three for file hashes)
-and five query-level monitors (a hash health check, the reader heartbeat and three pipeline health monitors). Each bucket-level monitor groups the alarms of the last
+and six query-level monitors (a hash health check, the reader heartbeat and four pipeline health monitors). Each bucket-level monitor groups the alarms of the last
 5 days by **indicator** and keeps the count, first/last seen and value lists in the Alerting
 plugin's own alert (state `ACTIVE`, `ACKNOWLEDGED`, `COMPLETED`). The bucket-level monitors send no notifications
 (`actions` is empty); the alerts are read through the Alerting API by the
 [IOC alert reader](../../shuffle/ioc-alert-reader/), which mirrors them into TheHive.
 
-| File | Rules (local_rules.xml) | Bucket key | Value lists kept in the alert | Verification |
+## Names and selection
+
+The threat-intelligence match monitors are named `ti-match-<indicator>-<where it matched>`. The pattern follows the
+vendors' built-in TI rules, which name the indicator type and the data it is matched against and never the list or a
+tier: Microsoft Sentinel "TI map Domain entity to DnsEvents", Elastic "Threat Intel IP Address Indicator Match", Google
+SecOps "Non-prioritized Domain IOC Matching". "match" is the word Elastic and Google use; the place of the match stays in
+the name because each monitor keys on a different field. Until 3 Dec 2026 the monitors were named `ioc-<...>-t1` (MISP
+tier 1); engine alerts opened before the rename keep the old name in `monitor_name` (measured), and the reader maps the
+old names to the new ones.
+
+The match monitors select their alarms by **rule group**, not by rule id, so a new feed source with its own rules and
+group is covered without changing them, and an alarm of a child rule (an event that matched two sources) is not lost.
+Each also aggregates `rule.groups` per bucket (`groups`), which the reader turns into the source label of the TheHive
+alert. The feed-block, hash and health monitors keep their names; they are not TI list matches by rule group.
+
+| File | Alarms selected | Bucket key | Value lists kept in the alert | Verification |
 |---|---|---|---|---|
-| `ioc-fw-dst-t1.json` | 100330, 100334 (firewall, destination matched; allowed and blocked) | `data.dstip` | action, protocol, port, source IP, reporting host, rules, alarm ids | Live: alert content and lifecycle observed on real alarms |
-| `ioc-fw-src-t1.json` | 100331, 100335 (firewall, source matched; allowed and blocked) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, alarm ids | Dry run clean; no real alert content seen yet |
+| `ti-match-ip-firewall-destination.json` | groups `misp_ioc_fw_t1` or `sgb_feed_ip`, together with `ioc_dir_dst` (firewall, destination matched; allowed and blocked) | `data.dstip` | action, protocol, port, source IP, reporting host, rules, rule groups, alarm ids | Live: alert content and lifecycle observed on real alarms |
+| `ti-match-ip-firewall-source.json` | groups `misp_ioc_fw_t1` or `sgb_feed_ip`, together with `ioc_dir_src` (firewall, source matched; allowed and blocked) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, rule groups, alarm ids | Dry run clean; no real alert content seen yet |
 | `ioc-fw-feed-block-dst.json` | 100360 (firewall block by a threat-feed alias, destination listed) | `data.dstip` | action, protocol, port, source IP, reporting host, rules, alarm ids | Live, real blocked connection (20 Nov 2026): the alert reached TheHive with the feed-block labels |
 | `ioc-fw-feed-block-src.json` | 100361 (firewall block by a threat-feed alias, source listed) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, alarm ids | Dry run clean (no matching alarm yet); no real alert content seen |
-| `ioc-sysmon-ip-t1.json` | 100301, 100304 (Sysmon IP) | `data.win.eventdata.destinationIp` | port, process image, reporting host, rules, alarm ids | Dry run clean; no real alert content seen yet |
-| `ioc-domain-t1.json` | 100320, 100322 (DNS) | scripted (see below) | queried name, match kind, reporting host, rules, alarm ids | Dry run over 30 days of real alarms (18 alarms, 10 buckets) clean; the persisted monitor is empty until a new alarm arrives |
-| `ioc-hash-sha256-t1.json` | alerts whose `ioc_hash.sha256` is in the slot documents `sha256-1` to `sha256-4` | `ioc_hash.sha256` | process image, parent process, event id, reporting host, rules, alarm ids | Dry run with a positive-control slot (one real hash, 59 alarms, every list filled); no real MISP match seen yet |
-| `ioc-hash-md5-t1.json` | alerts whose `ioc_hash.md5` is in `md5-1` to `md5-4` | `ioc_hash.md5` | same as SHA256 | Created and running on schedule; same query shape as SHA256, no positive control run |
-| `ioc-hash-sha1-t1.json` | alerts whose `ioc_hash.sha1` is in `sha1-1` | `ioc_hash.sha1` | same as SHA256 | Created and running on schedule; no positive control run |
+| `ti-match-ip-endpoint-network.json` | groups `misp_ioc_t1` or `sgb_feed_ip`, with a `data.win.eventdata.destinationIp` (Sysmon network connection, PowerShell included) | `data.win.eventdata.destinationIp` | port, process image, reporting host, rules, rule groups, alarm ids | Dry run clean; no real alert content seen yet |
+| `ti-match-domain-dns-query.json` | groups `misp_ioc_domain_t1`, `sgb_feed_domain` or `ioc_domain_other_source` (DNS, exact and integration matches) | scripted (see below) | queried name, match kind, reporting host, rules, rule groups, alarm ids | Live (3 Dec 2026): real DNS queries from a lab client for names on sgb-feed lists only and on MISP tier 1 and sgb-feed together; each name gave one alert with the right source label, and an alert opened after the rename carried the new monitor name |
+| `ti-match-hash-sha256-endpoint.json` | alerts whose `ioc_hash.sha256` is in the slot documents `sha256-1` to `sha256-4` | `ioc_hash.sha256` | process image, parent process, event id, reporting host, rules, alarm ids | Dry run with a positive-control slot (one real hash, 59 alarms, every list filled); no real MISP match seen yet |
+| `ti-match-hash-md5-endpoint.json` | alerts whose `ioc_hash.md5` is in `md5-1` to `md5-4` | `ioc_hash.md5` | same as SHA256 | Created and running on schedule; same query shape as SHA256, no positive control run |
+| `ti-match-hash-sha1-endpoint.json` | alerts whose `ioc_hash.sha1` is in `sha1-1` | `ioc_hash.sha1` | same as SHA256 | Created and running on schedule; no positive control run |
 | `ioc-hash-health.json` | query-level health monitor, see below | n/a | n/a | Dry run: 0 hits over 30 minutes, 5 hits over 8 hours (documents from before the pipeline hook) |
 | `ioc-reader-heartbeat.json` | query-level monitor over the `ioc-reader-heartbeat` index, see below | n/a | n/a | Live: a real outage of the reader's orchestrator produced the message after 10 minutes and cleared itself |
-| `ioc-sync-failure.json` | query-level, rules 100311 (success) and 100312 (failure), see below | n/a | n/a | Saved monitor read back, dry run and notification test; the failure branch has not been seen on a real failure (no 100312 alert is in the indexer) |
+| `ioc-sync-failure.json` | query-level, rules 100311 and 100313 (success) and 100312 (failure), per feed source, see below | n/a | n/a | Saved monitor read back, dry run and notification test; the failure branch has not been seen on a real failure of the per-source version |
+| `ioc-feed-unconfigured.json` | query-level, rule 100313 (a feed lists a file no source reads), see below | n/a | n/a | Live, end to end with a synthetic event (3 Dec 2026): the alert fired and the Telegram message arrived |
 | `ioc-hash-slots-failure.json` | query-level, rules 100341 (success) and 100342 (failure), see below | n/a | n/a | Both branches checked against real data; a real failure raised an alert and a Telegram message (2 Nov 2026); closing after a later success has not been observed |
 | `filebeat-index-rejects.json` | query-level, rule 100350, see below | n/a | n/a | Live, end to end with a synthetic log line (3 Nov 2026): the alert fired, the repeat was held by the throttle, and the alert closed on its own once the line left the 10-minute window |
 
@@ -35,29 +51,41 @@ plugin's own alert (state `ACTIVE`, `ACKNOWLEDGED`, `COMPLETED`). The bucket-lev
   (`agg_alert_content`) is rewritten on every run, also while the alert is acknowledged.
 - `terms` buckets are capped (100 indicators; 50 values for IPs, ports, queried names and alarm ids;
   20 hosts and processes; 10 for actions, protocols, rules and match kinds).
-- The domain monitor keys the bucket on `data.misp_domain.matched` (the normalised list entry, rule
-  100322) and falls back to `data.win.eventdata.queryName` (rule 100320, exact match), so both rules
-  land in one alert per indicator. The `containsKey` guards are there because `doc[...]` access on a
-  field that is not mapped in an in-range index throws in Painless (OpenSearch behaviour, not checked
-  against its documentation here).
+- The domain monitor keys the bucket on `data.ioc_domain.matched` (the normalised list entry written by the
+  `custom-ioc-domain` integration), then `data.misp_domain.matched` (the same field of the integration it replaced,
+  for alarms still in the window), then `data.win.eventdata.queryName` (exact CDB matches), so the exact and the
+  integration rules of every source land in one alert per indicator. The queried name and the match kind use the
+  same order and fall back to the name and `exact` for exact CDB matches, so every alarm of the bucket is listed.
+  The `containsKey` guards are there because `doc[...]` access on a field that is not mapped in an in-range index
+  throws in Painless (OpenSearch behaviour, not checked against its documentation here).
+- MISP tier 2 alone is not selected. An event on a MISP tier 2 list and an sgb-feed list is selected through the
+  sgb-feed group, and the reader names both sources.
 - The firewall monitors see the firewall as the reporting host (`agent.name`); the internal client
   appears only as a raw address in the source/destination list.
-- The JSON files leave the `terms` ordering, `min_doc_count` and the trigger's `gap_policy` at their defaults. The
-  live monitors created or updated on 20 Nov 2026 were posted with those values written out explicitly, so the files
-  are equivalent to the live definitions, not byte-identical.
+- Some JSON files leave the `terms` ordering, `min_doc_count` and the trigger's `gap_policy` at their defaults, others
+  write them out; the live monitors return them written out (and add `boost` and `from`/`to` ranges), so the files are
+  equivalent to the live definitions, not byte-identical. Each file of this folder was compared with the live monitor
+  after normalising those differences (3 Dec 2026).
+- The two firewall match monitors also select the rule ids 100330/100334 (destination) and 100331/100335 (source).
+  The direction groups were added to the rules on 3 Dec 2026, so older alarms in the 5-day window carry no
+  `ioc_dir_*` group; the rule-id clause keeps them until they leave the window, and it is to be removed after
+  8 Dec 2026.
 
 ## Firewall block monitors
 
-Two kinds of firewall alarms reach the four firewall monitors. Matches against tier 1 MISP indicators (rules 100330,
-100331, 100334 and 100335, `ioc-fw-*-t1`) and blocks by the OPNsense threat-feed aliases (rules 100360 and 100361,
-`ioc-fw-feed-block-*`). The tier 2 rules (100332, 100333, 100336, 100337) raise Wazuh alerts only; no monitor mirrors
-them to TheHive. A feed block is not a MISP match: the address is on an external feed list that the firewall
+Two kinds of firewall alarms reach the four firewall monitors. List matches (MISP tier 1: rules 100330, 100331,
+100334 and 100335; sgb-feed: 100382 and 100383; both sources on one event: their child rules) go to
+`ti-match-ip-firewall-*`, and blocks by the OPNsense threat-feed aliases (rules 100360 and 100361) to
+`ioc-fw-feed-block-*`. MISP tier 2 alone (100332, 100333, 100336, 100337) raises Wazuh alerts only; no monitor mirrors
+it to TheHive. A feed block is not a MISP match: the address is on an external feed list that the firewall
 enforces, so the TheHive alert carries the tag `feed-block` and the source label `opnsense-feed-block`, not `misp-ioc`
 and `tier1`, and the reader makes no MISP lookup for it. If an address is both a MISP indicator and on a feed list,
-the MISP rule (100334 or 100335) wins in the rule engine (measured) and the alarm lands in the t1 monitor.
+the MISP rule (100334 or 100335) wins in the rule engine (measured) and the alarm lands in the match monitor. The
+sgb-feed firewall rules match allowed and translated traffic only, so an sgb-feed address blocked by a feed alias is
+reported by 100360/100361.
 
 Rule levels (see `local_rules.xml`): an allowed connection to a listed address is level 10, a blocked one level 7,
-for both MISP tiers. The tier stays in the rule id and group (`misp_ioc_fw_t1`, `misp_ioc_fw_t2`), not in the level.
+for both MISP tiers; sgb-feed matches (allowed and translated) are level 10. The tier stays in the rule id and group (`misp_ioc_fw_t1`, `misp_ioc_fw_t2`), not in the level.
 
 Deviations from the vendors, to be read as our choice rather than a standard:
 
@@ -124,13 +152,20 @@ The `ok: false` paths of the reader were exercised against fakes only.
 
 ## Pipeline health monitors
 
-Three query-level monitors (severity 2, every 5 minutes) watch the list refresh and the indexing path. They read alerts of
+Four query-level monitors watch the list refresh and the indexing path (severity 2 and every 5 minutes, except
+`ioc-feed-unconfigured`: severity 3, every 60 minutes). They read alerts of
 `wazuh-alerts-*` and post to the same Notifications channel as the heartbeat monitor; each file carries the same two
 placeholders, `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
 
-* `ioc-sync-failure.json`: the MISP IP and domain list refresh writes rule 100311 on success and rule 100312 on failure.
-  The monitor looks at the last 7 days and triggers when there is a failure older than 30 minutes and no success after
-  the latest of those failures. The 30 minutes give a later run time to succeed before anyone is notified. Throttle 10 minutes.
+* `ioc-sync-failure.json`: every run of the IP and domain list refresh (`ioc_feed_sync.py`, one run per feed source)
+  writes rule 100311 on success (100313 when the run is OK but the feed lists a file no source reads) and rule 100312
+  on failure, with the source in `data.source` (records without it are older MISP runs). The monitor looks at the last
+  7 days per source and triggers when a source has a failure older than 30 minutes and no success after the latest of
+  those failures; the message names the failing source(s). The 30 minutes give a later run time to succeed before
+  anyone is notified. Throttle 10 minutes.
+* `ioc-feed-unconfigured.json`: triggers when rule 100313 fired in the last 70 minutes (interval 60 minutes) and names
+  the files from `data.unconfigured_feeds`. A feed that publishes a new file (a new part of a list) would otherwise be
+  missed silently. Throttle 60 minutes.
 * `ioc-hash-slots-failure.json`: the same pattern for the hash slot writer, rule 100342 (failure) and rule 100341
   (success). Throttle 10 minutes.
 * `filebeat-index-rejects.json`: triggers when rule 100350 fired in the last 10 minutes. The rule matches the line
@@ -152,8 +187,12 @@ POST _plugins/_alerting/monitors
 ```
 
 Test a monitor without keeping it: `POST _plugins/_alerting/monitors/_execute?dryrun=true` with the
-same body. The heartbeat monitor also needs its index, role and Notifications channel first (see the reader's README); the three pipeline health monitors need the same channel. Reading the alerts requires the reserved `alerting_read_access` role (alerts get, monitor
+same body. The heartbeat monitor also needs its index, role and Notifications channel first (see the reader's README); the four pipeline health monitors need the same channel. Reading the alerts requires the reserved `alerting_read_access` role (alerts get, monitor
 get/search, findings get); map it to the read-only user the reader uses.
+
+To rename an existing monitor, `PUT _plugins/_alerting/monitors/<id>` with the full body and the new `name`; keeping the
+trigger id keeps the open alerts. Those alerts keep the old `monitor_name` (measured on 3 Dec 2026), so whatever reads
+them by monitor name must accept both names until they close.
 
 ## Limits
 
@@ -161,5 +200,5 @@ Monitor and alert ids are assigned by your indexer and are not part of these fil
 no default notification channels (Notifications, Channels: 0 on the lab), and in a limited test (two
 template paths) a monitor action template resolved the bucket key but not the bucket's counts or value
 lists, which is why the alerts are read through the API instead of being pushed. Other template paths
-were not explored. The lab later created one custom webhook channel (Telegram) for the heartbeat monitor, and the three pipeline health monitors use the same channel; the bucket-level
+were not explored. The lab later created one custom webhook channel (Telegram) for the heartbeat monitor, and the four pipeline health monitors use the same channel; the bucket-level
 monitors still send nothing.

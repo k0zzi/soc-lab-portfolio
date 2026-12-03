@@ -1,6 +1,6 @@
 import http.server, json, os, subprocess, sys, tempfile, threading, shutil, time, re, stat
 
-SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "misp_ioc_sync.py")
+SCRIPT = os.environ.get("IOC_FEED_SYNC", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ioc_feed_sync.py"))
 KEY = "TESTKEY"
 
 BULK_IP = ["11.%d.%d.%d" % (a, b, c) for a in range(1, 4) for b in range(0, 10) for c in range(1, 11)]  # 300
@@ -12,7 +12,7 @@ def make_data(dom_t1=None, dom_t2=None):
     d[("ip-src", 1)] = ["11.50.0.1"]
     d[("ip-dst|port", 1)] = ["11.60.0.1|443"]
     d[("ip-src|port", 1)] = []
-    d[("ip-dst", 0)] = ["11.70.0.1", "11.1.0.1"]
+    d[("ip-dst", 0)] = ["11.70.0.1", "11.2.0.1"]
     d[("ip-src", 0)] = []; d[("ip-dst|port", 0)] = []; d[("ip-src|port", 0)] = []
     d[("domain", 1)] = (dom_t1 if dom_t1 is not None else BULK_DOM) + [
         "Evil.Example.COM", "evil.example.com.", "*.wild.org", "1.2.3.4", "localhost", "host.soc.dev",
@@ -101,6 +101,11 @@ def rd(t, name):
     return open(os.path.join(t, "lists", name)).read()
 
 fails = []
+
+
+def lsl(d):
+    """List files of a list directory, without the source catalog subdirectory."""
+    return sorted(x for x in os.listdir(d) if x != "ioc-feed-sync.d")
 def check(name, cond, info=""):
     print(("PASS " if cond else "FAIL ") + name + ((" :: " + str(info)[:600]) if (info and not cond) else ""))
     if not cond: fails.append(name)
@@ -110,7 +115,8 @@ H.data = make_data(); t = mk_env()
 rc, out, err = run(t, "--dry-run", "--report-warninglist-effect")
 print(out)
 check("1 dry-run rc=0", rc == 0, err + out)
-check("1 dry-run writes nothing", os.listdir(os.path.join(t, "lists")) == [])
+check("1 dry-run writes nothing", lsl(os.path.join(t, "lists")) == [])
+check("1 dry-run writes no catalog", not os.path.exists(os.path.join(t, "lists", "ioc-feed-sync.d")))
 check("1 dry-run reports domain tiers", "domain tier t1" in out and "domain tier t2" in out)
 check("1 warninglist effect reported for domains", "popular-site" not in out and re.search(r"domain\s+t1\s+domain\s+http=200.*warninglist-removed=1", out) is not None, out)
 
@@ -119,7 +125,7 @@ check("1 dry-run summary shows type counts", re.search(r"domain tier t1:.*types:
 # ---- 2 real run, reload none
 rc, out, err = run(t)
 check("2 real run rc=0", rc == 0, err + out)
-files = sorted(os.listdir(os.path.join(t, "lists")))
+files = sorted(lsl(os.path.join(t, "lists")))
 check("2 four list files", files == ["misp-domain-t1", "misp-domain-t2", "misp-ip-t1", "misp-ip-t2"], files)
 d1 = rd(t, "misp-domain-t1").splitlines(); d2 = rd(t, "misp-domain-t2").splitlines()
 ip1 = rd(t, "misp-ip-t1").splitlines()
@@ -133,9 +139,15 @@ check("2 domain-type bulk entries carry :domain", "host0000.bad-example.net:doma
 check("2 warninglist applied (popular-site.com absent)", not any(l.startswith("popular-site.com:") for l in d1))
 check("2 t2 minus t1", not any(l.startswith("evil.example.com:") for l in d2) and len(d2) == 194)
 check("2 domain lists sorted", d1 == sorted(d1) and d2 == sorted(d2))
+cat = os.path.join(t, "lists", "ioc-feed-sync.d", "misp.json")
+cj = json.load(open(cat)) if os.path.exists(cat) else {}
+check("2 source catalog misp.json names the four lists with kind, tier and rank",
+      cj.get("source") == "misp" and sorted((e["list"], e["kind"], e["tier"], e["rank"]) for e in cj.get("lists", [])) ==
+      [("misp-domain-t1", "domain", "t1", 1), ("misp-domain-t2", "domain", "t2", 3),
+       ("misp-ip-t1", "ip", "t1", 1), ("misp-ip-t2", "ip", "t2", 3)], cj)
 check("2 IP lines keep the v0.3 format (ip: with empty value)", all(re.fullmatch(r"\d+\.\d+\.\d+\.\d+:", l) for l in ip1))
-check("2 ip list v0.3-compatible (public hosts only, no cidr/v6)", "11.1.0.1:" in ip1 and "11.60.0.1:" in ip1 and not any(("/" in l or "2606" in l or l.startswith(("10.", "203.0.113"))) for l in ip1))
-check("2 ip t2 minus t1", "11.1.0.1:" not in rd(t, "misp-ip-t2") and "11.70.0.1:" in rd(t, "misp-ip-t2"))
+check("2 ip list v0.3-compatible (public hosts only, no cidr/v6)", "11.2.0.1:" in ip1 and "11.60.0.1:" in ip1 and not any(("/" in l or "2606" in l or l.startswith(("10.", "203.0.113"))) for l in ip1))
+check("2 ip t2 minus t1", "11.2.0.1:" not in rd(t, "misp-ip-t2") and "11.70.0.1:" in rd(t, "misp-ip-t2"))
 check("2 mode 660, no temp files", all(stat.S_IMODE(os.stat(os.path.join(t, "lists", f)).st_mode) == 0o660 for f in files))
 st = [json.loads(l) for l in open(os.path.join(t, "status.log"))]
 check("2 status log ok, reload note", st[-1]["result"] == "ok" and st[-1]["reload"].startswith("not requested"))
@@ -162,7 +174,7 @@ rc, out, err = run(t4d, reload="hot", py="does_not_exist")
 check("4 missing python -> rc 4", rc == 4 and "python not found" in out, out)
 
 # ---- 5 shrink guard on domain t1 (700 -> 200) blocks EVERYTHING, files untouched
-before = {f: rd(t, f) for f in os.listdir(os.path.join(t, "lists"))}
+before = {f: rd(t, f) for f in lsl(os.path.join(t, "lists"))}
 H.data = make_data(dom_t1=BULK_DOM[:200])
 rc, out, err = run(t)
 check("5 domain t1 shrink guard rc=2", rc == 2 and "domain t1: shrink guard" in out, out)
@@ -185,7 +197,7 @@ check("7 single line", len(out.strip().splitlines()) == 1)
 check("7 v0.3 fields kept", all(k in j for k in ("ts", "program", "version", "result", "duration_s", "changed", "reload", "t1_written", "t2_written", "overlap_removed_from_t2", "tiers")))
 check("7 domain fields additive", all(k in j for k in ("domain_t1_written", "domain_t2_written", "domain_tiers", "domain_overlap_removed_from_t2")))
 check("7 no 'status' key, result ok", "status" not in j and j["result"] == "ok")
-check("7 version 0.7.1, program name", j["version"] == "0.7.1" and j["program"] == "misp-ioc-sync")
+check("7 version 1.2.0, program name, source", j["version"] == "1.2.0" and j["program"] == "ioc-feed-sync" and j["source"] == "misp")
 check("7 no key in output", KEY not in out)
 
 # ---- 8 errors
@@ -194,12 +206,12 @@ check("8 wrong key rc=2 HTTP 403", rc == 2 and "HTTP 403" in out)
 t8 = mk_env(); c = conf(t8); s = open(c).read().replace(URL, "http://127.0.0.1:9"); open(c, "w").write(s)
 p = subprocess.run([sys.executable, SCRIPT, "--config", c], capture_output=True, text=True)
 check("8 unreachable rc=2", p.returncode == 2 and "connection error" in p.stdout)
-check("8 failure writes nothing", os.listdir(os.path.join(t8, "lists")) == [])
+check("8 failure writes nothing", lsl(os.path.join(t8, "lists")) == [])
 
 # ---- 9 domains=false behaves like v0.3 (IP only)
 t9 = mk_env(); H.data = make_data()
 rc, out, err = run(t9, extra="[filters]\ndomains = false\n")
-check("9 domains=false: only ip lists", rc == 0 and sorted(os.listdir(os.path.join(t9, "lists"))) == ["misp-ip-t1", "misp-ip-t2"], out)
+check("9 domains=false: only ip lists", rc == 0 and sorted(lsl(os.path.join(t9, "lists"))) == ["misp-ip-t1", "misp-ip-t2"], out)
 
 # ---- 10 version + compile
 p = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
@@ -210,7 +222,7 @@ check("11 label shape in summary", "labels: 2=" in out and re.search(r"domain ti
 mm = re.search(r"domain tier t1:.*labels: 2=(\d+) 3=(\d+) 4\+=(\d+)", out)
 # t1 = a.com,b.com (2) ; x.y.com (3) ; p.q.r.com (4+) ; m.n.o.p.com (4+) ; plus fixture extras: evil.example.com(3), cdn.evil.example.com(4+), pair.example.org(3), h.example.net(3)
 check("11 label shape numbers", mm and list(map(int, mm.groups())) == [3, 5, 3], mm and mm.groups())
-check("10 --version", p.stdout.strip() == "misp_ioc_sync.py 0.7.1", p.stdout)
+check("10 --version", p.stdout.strip() == "ioc_feed_sync.py 1.2.0", p.stdout)
 
 # ---- 12 language independence (RFC 4343: ASCII-only fold, IDNA for the rest)
 import importlib.util, inspect, random, string as _string
@@ -240,7 +252,7 @@ check("12 for ASCII input the result is identical to the previous str.lower() be
 # ---- 13 v0.7 retrieval = json-paged (paged JSON, warninglist by MISP, decay decided from MISP's own scores)
 JP = "[filters]\nretrieval = json-paged\ndomain_retrieval = json-paged\njson_page_size = 100\n"   # both kinds
 JPIP = "[filters]\nretrieval = json-paged\njson_page_size = 100\n"                                      # IP lists only
-def lists(t): return {f: rd(t, f) for f in sorted(os.listdir(os.path.join(t, "lists")))}
+def lists(t): return {f: rd(t, f) for f in sorted(lsl(os.path.join(t, "lists")))}
 H.bulk_bug = H.composite_text_bug = H.no_scores = False; H.decayed = set()
 H.data = make_data()
 t_ref = mk_env(); rc, out, err = run(t_ref)
@@ -250,7 +262,7 @@ ref = lists(t_ref)
 H.bulk_bug = True; H.composite_text_bug = True
 t13a = mk_env(); rc, out, err = run(t13a)
 l13a = lists(t13a)
-check("13a text-bulk LOSES legit IPs under the measured MISP defects (warninglist bulk bug)", rc == 0 and "11.1.0.5:" not in l13a["misp-ip-t1"] and "11.1.0.5:" in ref["misp-ip-t1"], out)
+check("13a text-bulk LOSES legit IPs under the measured MISP defects (warninglist bulk bug)", rc == 0 and "11.2.0.5:" not in l13a["misp-ip-t1"] and "11.2.0.5:" in ref["misp-ip-t1"], out)
 check("13a text-bulk LOSES composite ip|port IPs under the measured MISP decay defect", "11.60.0.1:" not in l13a["misp-ip-t1"] and "11.60.0.1:" in ref["misp-ip-t1"])
 
 t13i_ref = mk_env(); rc, out, err = run(t13i_ref, extra="[filters]\nenforce_warninglist = false\n")   # control: without enforcement the warninglisted domain IS in the list
@@ -260,21 +272,21 @@ check("13b json-paged output is IDENTICAL to the reference lists (all four files
 check("13b warninglisted domain is still removed (checked line by line)", not any(l.startswith("popular-site.com:") for l in lists(t13b)["misp-domain-t1"].splitlines()) and any(l.startswith("popular-site.com:") for l in lists(t13i_ref)["misp-domain-t1"].splitlines()))
 
 H.bulk_bug = H.composite_text_bug = False
-H.decayed = {"11.1.0.2", "11.60.0.1|443", "host0003.bad-example.net"}
+H.decayed = {"11.2.0.2", "11.60.0.1|443", "host0003.bad-example.net"}
 t_ref2 = mk_env(); rc, out, err = run(t_ref2)
 ref2 = lists(t_ref2)
 t13c = mk_env(); rc, out, err = run(t13c, extra=JP)
 check("13c decayed values are dropped client-side, result identical to the text export's decision", rc == 0 and lists(t13c) == ref2, out)
-check("13c a decayed IP / composite IP / domain really is absent", "11.1.0.2:" not in lists(t13c)["misp-ip-t1"] and "11.60.0.1:" not in lists(t13c)["misp-ip-t1"] and "host0003.bad-example.net:domain" not in lists(t13c)["misp-domain-t1"])
+check("13c a decayed IP / composite IP / domain really is absent", "11.2.0.2:" not in lists(t13c)["misp-ip-t1"] and "11.60.0.1:" not in lists(t13c)["misp-ip-t1"] and "host0003.bad-example.net:domain" not in lists(t13c)["misp-domain-t1"])
 
 t13d = mk_env(); rc, out, err = run(t13d, extra=JP + "exclude_decayed = false\n")
-check("13d exclude_decayed=false keeps the decayed values in json-paged mode", rc == 0 and "11.1.0.2:" in lists(t13d)["misp-ip-t1"], out)
+check("13d exclude_decayed=false keeps the decayed values in json-paged mode", rc == 0 and "11.2.0.2:" in lists(t13d)["misp-ip-t1"], out)
 H.decayed = set()
 
 H.no_scores = True
 t13e = mk_env(); rc, out, err = run(t13e, extra=JP)
 check("13e missing decay scores trip the decay guard: rc=2, message, nothing written",
-      rc == 2 and "decay guard" in out and os.listdir(os.path.join(t13e, "lists")) == [], out)
+      rc == 2 and "decay guard" in out and lsl(os.path.join(t13e, "lists")) == [], out)
 H.no_scores = False
 
 t13f = mk_env(); rc, out, err = run(t13f, extra="[filters]\nretrieval = fancy\n")
@@ -282,7 +294,7 @@ check("13f invalid retrieval mode is a config error (rc=2)", rc == 2 and "retrie
 
 t13g = mk_env(); rc, out, err = run(t13g, extra=JP + "json_max_pages = 2\n")
 check("13g page cap reached before the end -> fail closed (rc=2, nothing written)",
-      rc == 2 and "did not finish" in out and os.listdir(os.path.join(t13g, "lists")) == [], out)
+      rc == 2 and "did not finish" in out and lsl(os.path.join(t13g, "lists")) == [], out)
 
 t13h = mk_env(); rc, out, err = run(t13h, "--dry-run", "--report-warninglist-effect", extra=JP)
 check("13h dry-run shows json rows/pages and the warninglist effect (domain t1: 1 removed)",
@@ -315,6 +327,21 @@ j15 = json.loads(out.strip())
 check("15 same compact keys as text-bulk (new per-query fields do not leak into the Wazuh line)", sorted(j15) == sorted(jr), (sorted(j15), sorted(jr)))
 check("15 result ok and tier sizes equal the text-bulk run", j15["result"] == "ok" and j15["t1_written"] == jr["t1_written"] and j15["t2_written"] == jr["t2_written"], out)
 check("15 no key in the Wazuh line", KEY not in out)
+
+# ---- 16 v1.0.0: program name, source name, default paths
+H.data = make_data(); t16 = mk_env()
+rc, out, err = run(t16)
+check("16 summary header names the program and the source", rc == 0 and out.startswith("ioc-feed-sync 1.2.0 [misp]: OK"), out[:80])
+st16 = json.loads(open(os.path.join(t16, "status.log")).read().splitlines()[-1])
+check("16 status log line carries program and source", st16["program"] == "ioc-feed-sync" and st16["source"] == "misp")
+p16 = subprocess.run([sys.executable, SCRIPT, "--config", conf(t16), "--source", "nope"], capture_output=True, text=True)
+check("16 unknown source is rejected before anything runs (rc=2)", p16.returncode == 2 and "invalid choice" in p16.stderr)
+check("16 default paths point to /etc/ioc-feed-sync and /var/log/ioc-feed-sync.log",
+      mod.DEFAULT_CONF == "/etc/ioc-feed-sync/ioc-feed-sync.conf" and mod.DEFAULTS["key_file"] == "/etc/ioc-feed-sync/misp.key"
+      and mod.FALLBACK_STATUS_LOG == "/var/log/ioc-feed-sync.log" and mod.PROG == "ioc-feed-sync")
+check("16 hot reload names the new program", "'name': 'ioc-feed-sync'" in mod.RELOAD_CODE)
+src16 = open(SCRIPT).read()
+check("16 no old program name or old path left in the code", "misp-ioc-sync" not in src16 and "/etc/misp-ioc-sync" not in src16)
 
 print("\nFAILED:" if fails else "\nALL PASSED", fails)
 

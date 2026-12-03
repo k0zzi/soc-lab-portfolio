@@ -189,7 +189,7 @@ def alerts_for(indicator):
     return sorted((a for a in W.alerts.values() if "ioc:" + indicator in a["tags"]), key=lambda a: a["_createdAt"])
 
 
-def fw_alert(aid="E1", count=44, last=BASE + 5000, agent=(("OPNsense", 44),), key="1.2.3.4", monitor="ioc-fw-dst-t1", state="ACTIVE"):
+def fw_alert(aid="E1", count=44, last=BASE + 5000, agent=(("OPNsense", 44),), key="1.2.3.4", monitor="ti-match-ip-firewall-destination", state="ACTIVE"):
     return eng(aid, monitor, key, count, BASE, last, agent=agent, state=state,
                action=[("pass", 29), ("block", 15)], proto=[("tcp", 24), ("icmp", 20)],
                port=[("4444", 15), ("443", 9)], src=[("10.1.60.10", 28), ("192.168.1.2", 16)],
@@ -206,7 +206,7 @@ check("T1 title follows the Splunk notable pattern with the host",
       a.get("title") == "Threat Activity Detected (1.2.3.4, misp-ip-t1, OPNsense)", a.get("title"))
 check("T1 sourceRef is the engine alert id, date is the first seen", a.get("sourceRef") == "E1" and a.get("date") == BASE, a)
 check("T1 tags carry indicator, engine alert and monitor",
-      {"ioc:1.2.3.4", "engine-alert:E1", "monitor:ioc-fw-dst-t1"} <= set(a.get("tags", [])), a.get("tags"))
+      {"ioc:1.2.3.4", "engine-alert:E1", "monitor:ti-match-ip-firewall-destination"} <= set(a.get("tags", [])), a.get("tags"))
 check("T1 observable is the indicator as ip", [(o["dataType"], o["data"]) for o in a.get("observables", [])] == [("ip", "1.2.3.4")])
 d = a.get("description", "")
 for line in ("- Action: pass (29), block (15)", "- Protocol: tcp (24), icmp (20)", "- Port: 4444 (15), 443 (9)",
@@ -219,7 +219,7 @@ check("T1 label says the ENGINE alert opened", "- Engine alert opened (UTC): " i
 
 # T2 domain alert (two rules in one bucket)
 reset()
-W.engine = [eng("E2", "ioc-domain-t1", "ioc-test.example", 3, BASE, BASE + 1000, agent=(("CLT601", 3),),
+W.engine = [eng("E2", "ti-match-domain-dns-query", "ioc-test.example", 3, BASE, BASE + 1000, agent=(("CLT601", 3),),
                 rule=[("100322", 2), ("100320", 1)], query=[("www.ioc-test.example", 1)], kind=[("suffix", 2)])]
 r = run()
 a = alerts_for("ioc-test.example")[0]
@@ -230,7 +230,7 @@ for line in ("- DNS query: www.ioc-test.example (1)", "- Match kind: suffix (2)"
 
 # T3 Sysmon alert, two hosts
 reset()
-W.engine = [eng("E3", "ioc-sysmon-ip-t1", "8.8.8.8", 5, BASE, BASE + 10, agent=(("CLT601", 3), ("SRV202", 2)),
+W.engine = [eng("E3", "ti-match-ip-endpoint-network", "8.8.8.8", 5, BASE, BASE + 10, agent=(("CLT601", 3), ("SRV202", 2)),
                 image=[("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", 5)], port=[("443", 5)])]
 run()
 a = alerts_for("8.8.8.8")[0]
@@ -265,8 +265,8 @@ check("T6 new title", W.alerts[W.patches[-1][0]]["title"] == "Threat Activity De
 # T7 one alert per engine alert
 reset()
 W.engine = [fw_alert("E1", key="1.2.3.4"), fw_alert("E2", key="5.6.7.8"),
-            fw_alert("E3", key="9.9.9.9", monitor="ioc-fw-dst-t1"),
-            eng("E4", "ioc-sysmon-ip-t1", "9.9.9.9", 2, BASE, BASE + 5, agent=(("CLT601", 2),))]
+            fw_alert("E3", key="9.9.9.9", monitor="ti-match-ip-firewall-destination"),
+            eng("E4", "ti-match-ip-endpoint-network", "9.9.9.9", 2, BASE, BASE + 5, agent=(("CLT601", 2),))]
 run()
 check("T7 different indicators and families each get their own alert", len(W.alerts) == 4, len(W.alerts))
 check("T7 same indicator in two monitors stays two alerts with their own titles",
@@ -320,7 +320,7 @@ check("T9 title stays within 256 bytes, keeps the first host, shows how many wer
 # T10 details bound (2 KB combined), newest alarm ids and most frequent values survive
 reset()
 many = lambda p, n: [("%s-%03d-" % (p, i) + "x" * 40, 1) for i in range(n)]
-W.engine = [eng("E1", "ioc-domain-t1", "big.example", 500, BASE, BASE + 9, agent=(("CLT601", 500),),
+W.engine = [eng("E1", "ti-match-domain-dns-query", "big.example", 500, BASE, BASE + 9, agent=(("CLT601", 500),),
                 rule=[("100322", 500)], query=many("q", 50), kind=[("suffix", 400), ("exact", 100)],
                 ids=[("17921%05d.1" % (99999 - i), 1) for i in range(50)])]
 run()
@@ -342,7 +342,7 @@ r = run()
 check("T11 truncated alert list is a visible error, the readable part is still processed",
       any("truncated" in e for e in r["errors"]) and len(W.alerts) == 1, r)
 reset()
-W.engine = [eng("E1", "ioc-fw-dst-t1", "1.2.3.4", 1, BASE, BASE)]
+W.engine = [eng("E1", "ti-match-ip-firewall-destination", "1.2.3.4", 1, BASE, BASE)]
 W.engine[0]["agg_alert_content"]["bucket_keys"] = []
 r = run()
 check("T11 engine alert without bucket key is a visible error", any("without bucket key" in e for e in r["errors"]) and W.alerts == {}, r)
@@ -579,7 +579,7 @@ def hash_alert(aid, monitor, key, count=59, last=BASE + 5000, agent=(("CLT601", 
 
 # H1 a SHA256 alert end to end
 reset()
-W.engine = [hash_alert("H1", "ioc-hash-sha256-t1", H256)]
+W.engine = [hash_alert("H1", "ti-match-hash-sha256-endpoint", H256)]
 r = run()
 a = alerts_for(H256)[0] if alerts_for(H256) else {}
 check("H1 one alert created, no errors", len(r["created"]) == 1 and r["errors"] == [], r)
@@ -587,7 +587,7 @@ check("H1 title keeps the pattern; the indicator is the full hash",
       a.get("title") == "Threat Activity Detected (%s, misp-hash-t1, CLT601)" % H256, a.get("title"))
 check("H1 observable is the hash with type hash", [(o["dataType"], o["data"]) for o in a.get("observables", [])] == [("hash", H256)], a.get("observables"))
 check("H1 tags carry indicator, engine alert, monitor and hash type",
-      {"ioc:" + H256, "engine-alert:H1", "monitor:ioc-hash-sha256-t1", "hash-type:sha256"} <= set(a.get("tags", [])), a.get("tags"))
+      {"ioc:" + H256, "engine-alert:H1", "monitor:ti-match-hash-sha256-endpoint", "hash-type:sha256"} <= set(a.get("tags", [])), a.get("tags"))
 check("H1 the observable carries the hash type tag too", "hash-type:sha256" in (a.get("observables") or [{}])[0].get("tags", []), a.get("observables"))
 check("H1 sourceRef is the engine alert id, date the first seen", a.get("sourceRef") == "H1" and a.get("date") == BASE, a)
 d = a.get("description", "")
@@ -600,8 +600,8 @@ for line in ("- Process: " + IMG + " (59)", "- Parent process: " + PAR + " (59)"
 check("H1 nothing written to comments", W.comments == [])
 
 # H2 every hash monitor is accepted and labelled
-for mon, htype, key, label in (("ioc-hash-sha256-t1", "sha256", H256, "SHA256 hash"), ("ioc-hash-md5-t1", "md5", HMD5, "MD5 hash"),
-                               ("ioc-hash-sha1-t1", "sha1", HSHA1, "SHA1 hash")):
+for mon, htype, key, label in (("ti-match-hash-sha256-endpoint", "sha256", H256, "SHA256 hash"), ("ti-match-hash-md5-endpoint", "md5", HMD5, "MD5 hash"),
+                               ("ti-match-hash-sha1-endpoint", "sha1", HSHA1, "SHA1 hash")):
     reset()
     W.engine = [hash_alert("X", mon, key)]
     r = run()
@@ -616,7 +616,7 @@ for mon, htype, key, label in (("ioc-hash-sha256-t1", "sha256", H256, "SHA256 ha
 
 # H3 IP and domain alerts are unchanged: no hash tag, no hash-only detail lines
 reset()
-W.engine = [fw_alert(), eng("E2", "ioc-domain-t1", "ioc-test.example", 3, BASE, BASE + 1000, agent=(("CLT601", 3),), rule=[("100322", 3)])]
+W.engine = [fw_alert(), eng("E2", "ti-match-domain-dns-query", "ioc-test.example", 3, BASE, BASE + 1000, agent=(("CLT601", 3),), rule=[("100322", 3)])]
 run()
 for ind in ("1.2.3.4", "ioc-test.example"):
     a = alerts_for(ind)[0]
@@ -627,14 +627,14 @@ for ind in ("1.2.3.4", "ioc-test.example"):
 # H4 the title stays within 256 bytes and keeps the whole hash
 reset()
 agents = tuple(("HOST-%03d" % i, 100 - i) for i in range(60))
-W.engine = [hash_alert("H4", "ioc-hash-sha256-t1", H256, agent=agents)]
+W.engine = [hash_alert("H4", "ti-match-hash-sha256-endpoint", H256, agent=agents)]
 run()
 t = alerts_for(H256)[0]["title"]
 check("H4 hash title within 256 bytes, whole hash kept, cut announced", len(t.encode()) <= 256 and H256 in t and "HOST-000" in t and re.search(r" \+\d+\)$", t), t)
 
 # H5 MISP context for a hash: queried by value, no decay line when MISP gives no decay score
 reset()
-W.engine = [hash_alert("H5", "ioc-hash-sha256-t1", H256)]
+W.engine = [hash_alert("H5", "ti-match-hash-sha256-endpoint", H256)]
 W.misp_fn = lambda v: [dict(mattr("9", "sha256", "31", "Malware sample", cat="Payload delivery"), decay_score=[]),
                        dict(mattr("10", "filename|sha256", "31", "Malware sample", cat="Payload delivery"), decay_score=[])]
 r = run()
@@ -651,10 +651,10 @@ check("H6 monitors outside the allow-list are ignored, nothing written", r["igno
 
 # H7 closed hash alert: new activity opens a new alert that keeps the hash type
 reset()
-W.engine = [hash_alert("H7", "ioc-hash-sha256-t1", H256)]
+W.engine = [hash_alert("H7", "ti-match-hash-sha256-endpoint", H256)]
 run()
 alerts_for(H256)[0]["stage"] = "Closed"
-W.engine = [hash_alert("H7", "ioc-hash-sha256-t1", H256, count=60, last=BASE + 90000)]
+W.engine = [hash_alert("H7", "ti-match-hash-sha256-endpoint", H256, count=60, last=BASE + 90000)]
 r = run()
 al = alerts_for(H256)
 check("H7 recreated hash alert keeps the hash type and the engine id", len(al) == 2 and len(r["recreated"]) == 1
@@ -663,7 +663,7 @@ check("H7 recreated hash alert keeps the hash type and the engine id", len(al) =
 # H8 details stay within 2 KB for a hash alert with many processes
 reset()
 many = lambda p, n: [("%s-%03d-" % (p, i) + "x" * 40, 1) for i in range(n)]
-W.engine = [hash_alert("H8", "ioc-hash-sha256-t1", H256, image=many("img", 20), parent=many("par", 20))]
+W.engine = [hash_alert("H8", "ti-match-hash-sha256-endpoint", H256, image=many("img", 20), parent=many("par", 20))]
 run()
 desc = alerts_for(H256)[0]["description"]
 block = desc.split("**Details**\n\n", 1)[1].split("\n\n**MISP context**")[0]
@@ -672,22 +672,22 @@ check("H8 short lists survive the cut", "- Event ID: 1 (59)" in block and "- Rep
 
 # H9 an engine alert without the hash-only sub-aggregations adds no empty lines
 reset()
-W.engine = [eng("H9", "ioc-hash-md5-t1", HMD5, 2, BASE, BASE + 5, agent=(("SRV202", 2),), rule=[("100170", 2)])]
+W.engine = [eng("H9", "ti-match-hash-md5-endpoint", HMD5, 2, BASE, BASE + 5, agent=(("SRV202", 2),), rule=[("100170", 2)])]
 run()
 d = alerts_for(HMD5)[0]["description"]
 check("H9 missing sub-aggregations produce no Parent process or Event ID line", "Parent process" not in d and "Event ID" not in d and "- Rules: 100170 (2)" in d.splitlines(), d)
 
 # H10 dry run plans the hash alert and writes nothing
 reset()
-W.engine = [hash_alert("H10", "ioc-hash-md5-t1", HMD5)]
+W.engine = [hash_alert("H10", "ti-match-hash-md5-endpoint", HMD5)]
 r = run(dry=True)
 check("H10 dry run plans the md5 alert, writes nothing",
       W.alerts == {} and r["plan"]["H10"]["action"] == "create" and r["plan"]["H10"]["indicator"] == HMD5
       and r["plan"]["H10"]["title"] == "Threat Activity Detected (%s, misp-hash-t1, CLT601)" % HMD5, r)
 
 # H11 version and configuration
-check("H11 version is 1.7 and exactly three hash monitors are configured with the same list",
-      'VERSION = "1.7"' in SRC and len(re.findall(r'"source": "misp-hash-t1"', SRC)) == 3 and len(re.findall(r'"htype": "', SRC)) == 3, "")
+check("H11 version is 1.9 and exactly three hash monitors are configured with the same list",
+      'VERSION = "1.9"' in SRC and len(re.findall(r'"source": "misp-hash-t1"', SRC)) == 3 and len(re.findall(r'"htype": "', SRC)) == 3, "")
 
 # H12 IMPHASH is not mirrored: an engine alert of an imphash monitor is ignored, nothing is written
 reset()
@@ -697,7 +697,7 @@ check("H12 an imphash monitor alert is ignored, nothing written, no error",
       r["ignored_monitor"] == 1 and W.alerts == {} and r["errors"] == [] and "imphash" not in SRC, r)
 
 # ---------------------------------------------------------------------------
-# B: heartbeat (v1.6, unchanged in v1.7)
+# B: heartbeat (v1.6, unchanged in v1.7 and v1.8)
 # ---------------------------------------------------------------------------
 HB_PATH = "/ioc-reader-heartbeat/_doc/reader"
 HB_KEYS = {"last_run", "version", "ok", "critical_errors", "errors", "alerts_seen", "created", "updated", "recreated"}
@@ -711,8 +711,8 @@ t_after = time.time()
 check("B1 exactly one heartbeat PUT to the fixed document id", len(W.hb) == 1 and W.hb[0][0] == HB_PATH, W.hb)
 doc = W.hb[0][1] if W.hb else {}
 check("B1 document has exactly the agreed fields", set(doc) == HB_KEYS, sorted(doc))
-check("B1 ok true, version 1.7, counts match the run",
-      doc.get("ok") is True and doc.get("version") == "1.7" and doc.get("critical_errors") == 0 and doc.get("alerts_seen") == 1
+check("B1 ok true, version 1.9, counts match the run",
+      doc.get("ok") is True and doc.get("version") == "1.9" and doc.get("critical_errors") == 0 and doc.get("alerts_seen") == 1
       and doc.get("created") == 1 and doc.get("updated") == 0 and doc.get("recreated") == 0 and doc.get("errors") == 0, doc)
 try:
     lr = datetime.strptime(doc.get("last_run", ""), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
@@ -917,10 +917,10 @@ W.misp_status = 500
 r = run()
 check("F5 MISP failure is irrelevant for a feed alert: no error, heartbeat ok", r["errors"] == [] and W.hb[0][1]["ok"] is True, r["errors"])
 
-# F6 configuration: both feed monitors configured with the same label, t1 monitors untouched
+# F6 configuration: both feed monitors configured with the same label, TI match monitors untouched
 check("F6 two feed monitors share one source label and are flagged as feed",
       len(re.findall(r'"source": "opnsense-feed-block"', SRC)) == 2 and len(re.findall(r'"feed": True', SRC)) == 2
-      and '"ioc-fw-dst-t1": {' in SRC and '"ioc-fw-src-t1": {' in SRC, "")
+      and '"ti-match-ip-firewall-destination": {' in SRC and '"ti-match-ip-firewall-source": {' in SRC, "")
 
 # F7 dry run plans the feed alert and writes nothing
 reset()
@@ -928,6 +928,163 @@ W.engine = [feed_alert("F7", "ioc-fw-feed-block-src")]
 r = run(dry=True)
 check("F7 dry run plans a create with the feed-block title, writes nothing, no MISP query",
       W.alerts == {} and r["plan"]["F7"]["action"] == "create" and "opnsense-feed-block" in r["plan"]["F7"]["title"] and W.misp_requests == [], r)
+
+# ---------------------------------------------------------------------------
+# S: source labels from the rule groups of the bucket (v1.8): one monitor per indicator type covers every
+# threat source; an indicator listed by two sources stays one alert that names both
+# ---------------------------------------------------------------------------
+def dom_alert(aid, key, groups, rules=(("100320", 1),), count=1, last=BASE + 1000, state="ACTIVE"):
+    return eng(aid, "ti-match-domain-dns-query", key, count, BASE, last, agent=(("CLT601", count),), state=state,
+               rule=list(rules), groups=[(g, count) for g in groups])
+
+
+# S1 MISP tier 1 and sgb-feed for one name: one alert naming both, MISP context added
+reset()
+W.engine = [dom_alert("S1", "both.example", ("ioc_multi_source", "misp_ioc_domain_t1", "sgb_feed_domain"), rules=(("100374", 1),))]
+r = run()
+al = alerts_for("both.example")
+a = al[0] if al else {}
+check("S1 one alert, title names both sources (Splunk threat_source_id)",
+      len(al) == 1 and a.get("title") == "Threat Activity Detected (both.example, misp-domain-t1+sgb-feed-domain, CLT601)", a.get("title"))
+check("S1 description header names both sources", "source misp-domain-t1+sgb-feed-domain" in a.get("description", "").splitlines()[0], a.get("description", "")[:200])
+check("S1 tags: misp-ioc, tier1 and sgb-feed", {"misp-ioc", "tier1", "sgb-feed"} <= set(a.get("tags", [])) and "tier2" not in a.get("tags", []), a.get("tags"))
+check("S1 observable message names both", (a.get("observables") or [{}])[0].get("message") == "MISP IOC (tier 1) + sgb-feed IOC", a.get("observables"))
+check("S1 MISP queried once, context present", len(W.misp_requests) == 1 and "**MISP context**" in a.get("description", ""), W.misp_requests)
+check("S1 plan lists the sources", r["plan"]["S1"]["sources"] == ["misp-domain-t1", "sgb-feed-domain"], r["plan"]["S1"])
+
+# S2 sgb-feed only: own label and tag, no MISP tags, no MISP lookup, no error
+reset()
+W.engine = [dom_alert("S2", "sgbonly.example", ("sgb_feed_domain",), rules=(("100371", 1),))]
+r = run()
+a = alerts_for("sgbonly.example")[0] if alerts_for("sgbonly.example") else {}
+check("S2 title carries the sgb-feed label", a.get("title") == "Threat Activity Detected (sgbonly.example, sgb-feed-domain, CLT601)", a.get("title"))
+check("S2 tags: sgb-feed, no misp-ioc, no tier", "sgb-feed" in a.get("tags", []) and not {"misp-ioc", "tier1", "tier2"} & set(a.get("tags", [])), a.get("tags"))
+o = (a.get("observables") or [{}])[0]
+check("S2 observable says sgb-feed IOC and carries the same tags", o.get("message") == "sgb-feed IOC" and o.get("tags") == ["sgb-feed"], o)
+check("S2 no MISP query, no context section, plan says why",
+      W.misp_requests == [] and "**MISP context**" not in a.get("description", "")
+      and r["plan"]["S2"]["misp"] == {"status": "not applicable (no MISP match)", "attributes": None} and r["errors"] == [], r)
+
+# S3 sgb-feed and MISP tier 2: both named, sgb-feed first, tier2 tag, MISP queried
+reset()
+W.engine = [dom_alert("S3", "t2.example", ("sgb_feed_domain", "misp_ioc_domain_t2", "ioc_multi_source"), rules=(("100390", 1),))]
+r = run()
+a = alerts_for("t2.example")[0] if alerts_for("t2.example") else {}
+check("S3 title: sgb-feed then MISP tier 2", "t2.example, sgb-feed-domain+misp-domain-t2, CLT601" in a.get("title", ""), a.get("title"))
+check("S3 tags: misp-ioc, tier2, sgb-feed; no tier1", {"misp-ioc", "tier2", "sgb-feed"} <= set(a.get("tags", [])) and "tier1" not in a.get("tags", []), a.get("tags"))
+check("S3 MISP queried", len(W.misp_requests) == 1, W.misp_requests)
+
+# S4 a bucket without the groups sub-aggregation keeps the monitor label (v1.7 behaviour)
+reset()
+W.engine = [eng("S4", "ti-match-domain-dns-query", "old.example", 2, BASE, BASE + 5, agent=(("CLT601", 2),), rule=[("100320", 2)])]
+r = run()
+a = alerts_for("old.example")[0]
+check("S4 no groups: monitor label, misp-ioc and tier1, MISP queried",
+      "old.example, misp-domain-t1, CLT601" in a["title"] and {"misp-ioc", "tier1"} <= set(a["tags"]) and len(W.misp_requests) == 1, (a["title"], a["tags"]))
+
+# S5 a source added later (catalog fallback rule 100379): labelled other-source, no MISP lookup
+reset()
+W.engine = [dom_alert("S5", "new.example", ("misp_ioc_domain_script", "ioc_domain_other_source"), rules=(("100379", 1),))]
+r = run()
+a = alerts_for("new.example")[0]
+check("S5 other source: label, tag and message", "new.example, other-source, CLT601" in a["title"] and "other-source" in a["tags"]
+      and a["observables"][0]["message"] == "IOC (other source)" and W.misp_requests == [], (a["title"], a["tags"]))
+
+# S6 groups that name no threat source fall back to the monitor label
+reset()
+W.engine = [dom_alert("S6", "odd.example", ("windows", "sysmon"))]
+run()
+check("S6 unrelated groups only: monitor label kept", "odd.example, misp-domain-t1, CLT601" in alerts_for("odd.example")[0]["title"], alerts_for("odd.example")[0]["title"])
+
+# S7 firewall: sgb-feed only and MISP+sgb-feed in the destination monitor
+reset()
+W.engine = [eng("S7", "ti-match-ip-firewall-destination", "1.80.218.75", 3, BASE, BASE + 9, rule=[("100382", 3)], action=[("pass", 3)],
+                groups=[("sgb_feed_ip", 3), ("ioc_dir_dst", 3)]),
+            eng("S8", "ti-match-ip-firewall-destination", "1.12.37.113", 2, BASE, BASE + 9, rule=[("100394", 2)], action=[("pass", 2)],
+                groups=[("ioc_multi_source", 2), ("misp_ioc_fw_t1", 2), ("sgb_feed_ip", 2), ("ioc_dir_dst", 2)])]
+run()
+a1, a2 = alerts_for("1.80.218.75")[0], alerts_for("1.12.37.113")[0]
+check("S7 firewall sgb-feed only: sgb-feed-ip label, no MISP", "1.80.218.75, sgb-feed-ip, OPNsense" in a1["title"] and "misp-ioc" not in a1["tags"], a1["title"])
+check("S7 firewall MISP and sgb-feed: both named", "1.12.37.113, misp-ip-t1+sgb-feed-ip, OPNsense" in a2["title"] and {"tier1", "sgb-feed"} <= set(a2["tags"]), a2["title"])
+check("S7 only the MISP-matched address was looked up", [b["value"] for b, _ in W.misp_requests] == ["1.12.37.113"], W.misp_requests)
+
+# S8 the feed-block monitors ignore the groups: label stays opnsense-feed-block
+reset()
+fa = feed_alert("S9", "ioc-fw-feed-block-dst")
+fa["agg_alert_content"]["bucket"]["groups"] = lst([("ioc_fw_block", 27), ("sgb_feed_ip", 27)])
+W.engine = [fa]
+run()
+a = alerts_for(FEED)[0]
+check("S8 feed-block alert keeps its label and tag even with groups present",
+      "opnsense-feed-block" in a["title"] and a["tags"][0] == "feed-block" and "sgb-feed" not in a["tags"] and W.misp_requests == [], (a["title"], a["tags"]))
+
+# S9 a second source appearing later updates the title of the open alert
+reset()
+W.engine = [dom_alert("S10", "grow.example", ("misp_ioc_domain_t1",), count=1)]
+run()
+W.engine = [dom_alert("S10", "grow.example", ("misp_ioc_domain_t1", "sgb_feed_domain"), count=2, last=BASE + 5000)]
+r = run()
+a = alerts_for("grow.example")[0]
+check("S9 new source on an open alert: title patched, still one alert",
+      len(alerts_for("grow.example")) == 1 and "misp-domain-t1+sgb-feed-domain" in a["title"] and "title" in W.patches[-1][1], (a["title"], W.patches))
+
+# S10 MISP down: an sgb-feed-only alert has no MISP error at all
+reset()
+W.engine = [dom_alert("S11", "sgbonly2.example", ("sgb_feed_domain",))]
+W.misp_status = 500
+r = run()
+check("S10 MISP failure does not touch an sgb-feed-only alert", r["errors"] == [] and len(r["created"]) == 1, r["errors"])
+
+# S11 two groups that mean the same source are named once
+reset()
+W.engine = [eng("S12", "ti-match-ip-endpoint-network", "9.9.9.9", 2, BASE, BASE + 5, agent=(("CLT601", 2),), rule=[("100301", 2)],
+                groups=[("misp_ioc_t1", 1), ("misp_ioc_fw_t1", 1)])]
+run()
+check("S11 one label per source", "9.9.9.9, misp-ip-t1, CLT601" in alerts_for("9.9.9.9")[0]["title"], alerts_for("9.9.9.9")[0]["title"])
+
+
+# ---------------------------------------------------------------------------
+# L: monitor rename (v1.9). The TI match monitors are named ti-match-<indicator>-<where it matched>; engine alerts that
+# still carry the old name are read as the new monitor and keep updating the same TheHive alert (sourceRef = engine id).
+OLD_NEW = (("ioc-fw-dst-t1", "ti-match-ip-firewall-destination"), ("ioc-fw-src-t1", "ti-match-ip-firewall-source"),
+           ("ioc-sysmon-ip-t1", "ti-match-ip-endpoint-network"), ("ioc-domain-t1", "ti-match-domain-dns-query"),
+           ("ioc-hash-sha256-t1", "ti-match-hash-sha256-endpoint"), ("ioc-hash-md5-t1", "ti-match-hash-md5-endpoint"),
+           ("ioc-hash-sha1-t1", "ti-match-hash-sha1-endpoint"))
+
+# L1 an engine alert under the old name is mirrored exactly like one under the new name
+for old, new in OLD_NEW:
+    reset()
+    W.engine = [eng("L1", old, "1.2.3.4", 2, BASE, BASE + 5, agent=(("OPNsense", 2),), rule=[("100330", 2)])]
+    r_old = run(dry=True)
+    reset()
+    W.engine = [eng("L1", new, "1.2.3.4", 2, BASE, BASE + 5, agent=(("OPNsense", 2),), rule=[("100330", 2)])]
+    r_new = run(dry=True)
+    check("L1 %s is read as %s (same plan, not ignored)" % (old, new),
+          r_old["ignored_monitor"] == 0 and r_new["ignored_monitor"] == 0 and r_old["plan"]["L1"]["title"] == r_new["plan"]["L1"]["title"]
+          and r_old["plan"]["L1"]["sources"] == r_new["plan"]["L1"]["sources"], (r_old["plan"], r_new["plan"]))
+
+# L2 same engine alert seen first under the old name, then under the new one: still ONE TheHive alert, updated
+reset()
+W.engine = [fw_alert("L2", count=3, monitor="ioc-fw-dst-t1")]
+run()
+W.engine = [fw_alert("L2", count=5, last=BASE + 9000, monitor="ti-match-ip-firewall-destination")]
+r = run()
+check("L2 rename mid-life: one TheHive alert, updated, nothing recreated",
+      len(alerts_for("1.2.3.4")) == 1 and r["created"] == [] and r["recreated"] == [] and len(r["updated"]) == 1, r)
+
+# L3 a new alert under the new name carries the new monitor tag
+reset()
+W.engine = [fw_alert("L3", monitor="ti-match-ip-firewall-destination")]
+run()
+check("L3 tag monitor:<new name>", "monitor:ti-match-ip-firewall-destination" in alerts_for("1.2.3.4")[0]["tags"], alerts_for("1.2.3.4")[0]["tags"])
+
+# L4 configuration: every old name maps to a configured monitor, no old name is configured itself, no -t1 monitor name
+check("L4 legacy map is complete and points at configured monitors",
+      all(('"%s": "%s",' % (o, n)) in SRC and ('"%s": {' % n) in SRC and ('"%s": {' % o) not in SRC for o, n in OLD_NEW)
+      and not re.search(r'^    "[a-z0-9-]*-t1": \{', SRC, re.M), "")
+
+# L5 feed-block monitors keep their names
+check("L5 feed-block monitor names unchanged", '"ioc-fw-feed-block-dst": {' in SRC and '"ioc-fw-feed-block-src": {' in SRC, "")
 
 
 print("\n%d checks, %d failed" % (count[0], len(fails)))

@@ -204,26 +204,38 @@
 
 </group>
 
-<group name="misp_ioc_sync,">
+<group name="ioc_feed_sync,">
 
-  <!-- Output of misp_ioc_sync.py as run by the Wazuh command module (location: command_misp-ioc-sync) -->
+  <!-- Output of ioc_feed_sync.py as run by the Wazuh command module, one wodle per
+       source (tag ioc-feed-sync-<source>, location command_ioc-feed-sync-<source>).
+       location uses osmatch by default (Wazuh 4.14 rules syntax). The source is in data.source. -->
   <rule id="100310" level="0">
-    <location>command_misp-ioc-sync</location>
-    <match>"program":"misp-ioc-sync"</match>
-    <description>MISP IOC sync event</description>
+    <location>^command_ioc-feed-sync-</location>
+    <match>"program":"ioc-feed-sync"</match>
+    <description>IOC feed sync event</description>
   </rule>
 
   <rule id="100311" level="3">
     <if_sid>100310</if_sid>
     <match>"result":"ok"</match>
-    <description>MISP IOC sync finished OK</description>
+    <description>IOC feed sync finished OK</description>
   </rule>
 
   <rule id="100312" level="12">
     <if_sid>100310</if_sid>
     <match>"result":"error"</match>
-    <description>MISP IOC sync FAILED, the reason is in full_log</description>
-    <group>misp_ioc_sync_failure,</group>
+    <description>IOC feed sync FAILED, the source and the reason are in full_log</description>
+    <group>ioc_feed_sync_failure,</group>
+  </rule>
+
+  <!-- index.json of a feed lists a full-scope file of a watched kind that no configured source
+       reads (a new sgb-feed part, for example): the sync run itself is OK, the coverage is not.
+       Every source of that feed reports it, so the rule fires at most once an hour (ignore). -->
+  <rule id="100313" level="10" ignore="3600">
+    <if_sid>100311</if_sid>
+    <match>"unconfigured_feeds":</match>
+    <description>IOC feed sync OK, but the feed lists file(s) no configured source reads: $(unconfigured_feeds)</description>
+    <group>ioc_feed_unconfigured,</group>
   </rule>
 
 </group>
@@ -244,26 +256,60 @@
 </group>
 
 <group name="misp_ioc_domain_script,">
+  <!--
+    Events written back by the custom-ioc-domain integration (v1.0, replaces custom-misp-domain).
+    It runs for rule 100160 (DNS queries that matched no list exactly), searches every domain
+    list in the ioc-feed-sync source catalog (case, trailing dot, IDNA, parent names of
+    "domain" entries) and names every matching list in ioc_domain.lists; ioc_domain.list is
+    the primary match (MISP tier 1, then other sources, then MISP tier 2: the same order the
+    exact-match rules are tried in). A second source shows as a child rule (decision D3-B).
+  -->
   <rule id="100322" level="10">
     <decoded_as>json</decoded_as>
-    <field name="integration">^custom-misp-domain$</field>
-    <field name="misp_domain.tier">^t1$</field>
-    <description>MISP IOC (tier 1, $(misp_domain.match_kind) match): DNS query $(misp_domain.query) matched $(misp_domain.matched)</description>
+    <field name="integration">^custom-ioc-domain$</field>
+    <field name="ioc_domain.list" type="pcre2">^misp-domain-t1$</field>
+    <description>MISP IOC (tier 1, $(ioc_domain.match_kind) match): DNS query $(ioc_domain.query) matched $(ioc_domain.matched)</description>
     <group>misp_ioc_domain_t1,</group>
   </rule>
   <rule id="100323" level="7">
     <decoded_as>json</decoded_as>
-    <field name="integration">^custom-misp-domain$</field>
-    <field name="misp_domain.tier">^t2$</field>
-    <description>MISP IOC (tier 2, $(misp_domain.match_kind) match): DNS query $(misp_domain.query) matched $(misp_domain.matched)</description>
+    <field name="integration">^custom-ioc-domain$</field>
+    <field name="ioc_domain.list" type="pcre2">^misp-domain-t2$</field>
+    <description>MISP IOC (tier 2, $(ioc_domain.match_kind) match): DNS query $(ioc_domain.query) matched $(ioc_domain.matched)</description>
     <group>misp_ioc_domain_t2,</group>
+  </rule>
+  <rule id="100378" level="10">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^custom-ioc-domain$</field>
+    <field name="ioc_domain.list" type="pcre2">^sgb-feed-domain-</field>
+    <description>sgb-feed IOC ($(ioc_domain.list), $(ioc_domain.match_kind) match): DNS query $(ioc_domain.query) matched $(ioc_domain.matched)</description>
+    <group>sgb_feed_domain,</group>
+  </rule>
+  <rule id="100379" level="10">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^custom-ioc-domain$</field>
+    <field name="ioc_domain.list" type="pcre2" negate="yes">^(misp-domain-t[12]$|sgb-feed-domain-)</field>
+    <description>IOC from source $(ioc_domain.source) ($(ioc_domain.list), $(ioc_domain.match_kind) match): DNS query $(ioc_domain.query) matched $(ioc_domain.matched)</description>
+    <group>ioc_domain_other_source,</group>
   </rule>
   <rule id="100324" level="12">
     <decoded_as>json</decoded_as>
-    <field name="integration">^custom-misp-domain$</field>
-    <field name="misp_domain_error">.+</field>
-    <description>custom-misp-domain integration failed: $(misp_domain_error)</description>
-    <group>misp_ioc_domain_error,</group>
+    <field name="integration">^custom-ioc-domain$</field>
+    <field name="ioc_domain_error">.+</field>
+    <description>custom-ioc-domain integration failed: $(ioc_domain_error)</description>
+    <group>ioc_domain_error,</group>
+  </rule>
+  <rule id="100325" level="10">
+    <if_sid>100322</if_sid>
+    <field name="ioc_domain.lists" type="pcre2">(^|,)sgb-feed-domain-</field>
+    <description>MISP IOC (tier 1) and sgb-feed IOC ($(ioc_domain.match_kind) match): DNS query $(ioc_domain.query) matched $(ioc_domain.matched), lists $(ioc_domain.lists)</description>
+    <group>misp_ioc_domain_t1,sgb_feed_domain,</group>
+  </rule>
+  <rule id="100326" level="10">
+    <if_sid>100378</if_sid>
+    <field name="ioc_domain.lists" type="pcre2">(^|,)misp-domain-t2(,|$)</field>
+    <description>sgb-feed IOC and MISP IOC (tier 2, $(ioc_domain.match_kind) match): DNS query $(ioc_domain.query) matched $(ioc_domain.matched), lists $(ioc_domain.lists)</description>
+    <group>misp_ioc_domain_t2,sgb_feed_domain,</group>
   </rule>
 </group>
 
@@ -287,28 +333,28 @@
     <if_sid>87700</if_sid>
     <list field="dstip" lookup="address_match_key">etc/lists/misp-ip-t1</list>
     <description>MISP IOC (tier 1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t1,</group>
+    <group>misp_ioc_fw_t1,ioc_dir_dst,</group>
   </rule>
 
   <rule id="100331" level="10">
     <if_sid>87700</if_sid>
     <list field="srcip" lookup="address_match_key">etc/lists/misp-ip-t1</list>
     <description>MISP IOC (tier 1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t1,</group>
+    <group>misp_ioc_fw_t1,ioc_dir_src,</group>
   </rule>
 
   <rule id="100332" level="10">
     <if_sid>87700</if_sid>
     <list field="dstip" lookup="address_match_key">etc/lists/misp-ip-t2</list>
     <description>MISP IOC (tier 2, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t2,</group>
+    <group>misp_ioc_fw_t2,ioc_dir_dst,</group>
   </rule>
 
   <rule id="100333" level="10">
     <if_sid>87700</if_sid>
     <list field="srcip" lookup="address_match_key">etc/lists/misp-ip-t2</list>
     <description>MISP IOC (tier 2, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t2,</group>
+    <group>misp_ioc_fw_t2,ioc_dir_src,</group>
   </rule>
 
   <!-- Blocked matches rank below allowed ones (severity follows the firewall action; tier stays in rule id and group) -->
@@ -316,28 +362,28 @@
     <if_sid>100330</if_sid>
     <action>block</action>
     <description>MISP IOC (tier 1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t1,misp_ioc_fw_block,</group>
+    <group>misp_ioc_fw_t1,misp_ioc_fw_block,ioc_dir_dst,</group>
   </rule>
 
   <rule id="100335" level="7">
     <if_sid>100331</if_sid>
     <action>block</action>
     <description>MISP IOC (tier 1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t1,misp_ioc_fw_block,</group>
+    <group>misp_ioc_fw_t1,misp_ioc_fw_block,ioc_dir_src,</group>
   </rule>
 
   <rule id="100336" level="7">
     <if_sid>100332</if_sid>
     <action>block</action>
     <description>MISP IOC (tier 2, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t2,misp_ioc_fw_block,</group>
+    <group>misp_ioc_fw_t2,misp_ioc_fw_block,ioc_dir_dst,</group>
   </rule>
 
   <rule id="100337" level="7">
     <if_sid>100333</if_sid>
     <action>block</action>
     <description>MISP IOC (tier 2, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
-    <group>misp_ioc_fw_t2,misp_ioc_fw_block,</group>
+    <group>misp_ioc_fw_t2,misp_ioc_fw_block,ioc_dir_src,</group>
   </rule>
 
   <!-- Blocks by the OPNsense threat-feed alias rules (one rule label per direction, shared by all feed aliases) -->
@@ -384,4 +430,223 @@
     <group>filebeat_index_failure,</group>
   </rule>
 
+</group>
+
+<!--
+  sgb-feed IOC matching (lists written by ioc_feed_sync.py, one CDB list per sgb-feed file).
+  Exact name match only here; case/trailing-dot/subdomain variants go through the
+  custom-ioc-domain integration (rule 100160). Level 10 for every sgb-feed match: the
+  DNS event does not tell whether the DNS layer blocked the query (decision 2026-12-03, B).
+  Firewall: allowed or translated connections only; blocks by the OPNsense feed aliases stay
+  with rules 100360/100361.
+-->
+<group name="sgb_feed_domain,">
+  <rule id="100370" level="10">
+    <if_sid>61650</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part1</list>
+    <description>sgb-feed IOC (domain-part1): DNS query for $(win.eventdata.queryName)</description>
+  </rule>
+
+  <rule id="100371" level="10">
+    <if_sid>61650</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part2</list>
+    <description>sgb-feed IOC (domain-part2): DNS query for $(win.eventdata.queryName)</description>
+  </rule>
+
+  <rule id="100372" level="10">
+    <if_sid>61650</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part3</list>
+    <description>sgb-feed IOC (domain-part3): DNS query for $(win.eventdata.queryName)</description>
+  </rule>
+
+  <rule id="100373" level="10">
+    <if_sid>61650</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part4</list>
+    <description>sgb-feed IOC (domain-part4): DNS query for $(win.eventdata.queryName)</description>
+  </rule>
+</group>
+
+<group name="sgb_feed_ip,">
+  <rule id="100380" level="10">
+    <if_sid>61605</if_sid>
+    <list field="win.eventdata.destinationIp" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>sgb-feed IOC (ip-part1): outbound connection to $(win.eventdata.destinationIp)</description>
+  </rule>
+
+  <rule id="100381" level="10">
+    <if_sid>92101</if_sid>
+    <list field="win.eventdata.destinationIp" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>sgb-feed IOC (ip-part1, PowerShell): outbound connection to $(win.eventdata.destinationIp)</description>
+  </rule>
+
+  <rule id="100382" level="10">
+    <if_sid>87700</if_sid>
+    <action negate="yes">block</action>
+    <list field="dstip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>ioc_dir_dst,</group>
+  </rule>
+
+  <rule id="100383" level="10">
+    <if_sid>87700</if_sid>
+    <action negate="yes">block</action>
+    <list field="srcip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>ioc_dir_src,</group>
+  </rule>
+</group>
+
+<!--
+  Same indicator in MISP and sgb-feed: one alert per event, and a child rule names the
+  second source (decision 2026-12-03, D3-B). Sibling order measured on 2026-12-03 (live
+  Sysmon Event 22 and wazuh-logtest): the sibling with the higher level is tried first, on a
+  tie the one defined first wins. So MISP tier 1 (level 10, defined earlier) wins over
+  sgb-feed and gets sgb-feed children; sgb-feed (level 10) wins over MISP tier 2 (level 7)
+  and gets MISP tier 2 children. Firewall: MISP rules 100330-100333 (all level 10, defined
+  earlier) win; allowed/translated get sgb-feed children, blocked ones (100334-100337) too.
+-->
+<group name="ioc_multi_source,">
+  <rule id="100374" level="10">
+    <if_sid>100320</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part1</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (domain-part1): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t1,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100375" level="10">
+    <if_sid>100320</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part2</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (domain-part2): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t1,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100376" level="10">
+    <if_sid>100320</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part3</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (domain-part3): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t1,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100377" level="10">
+    <if_sid>100320</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/sgb-feed-domain-part4</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (domain-part4): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t1,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100390" level="10">
+    <if_sid>100370</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/misp-domain-t2</list>
+    <description>sgb-feed IOC (domain-part1) and MISP IOC (tier 2): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t2,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100391" level="10">
+    <if_sid>100371</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/misp-domain-t2</list>
+    <description>sgb-feed IOC (domain-part2) and MISP IOC (tier 2): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t2,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100392" level="10">
+    <if_sid>100372</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/misp-domain-t2</list>
+    <description>sgb-feed IOC (domain-part3) and MISP IOC (tier 2): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t2,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100393" level="10">
+    <if_sid>100373</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/misp-domain-t2</list>
+    <description>sgb-feed IOC (domain-part4) and MISP IOC (tier 2): DNS query for $(win.eventdata.queryName)</description>
+    <group>misp_ioc_domain_t2,sgb_feed_domain,</group>
+  </rule>
+
+  <rule id="100384" level="10">
+    <if_sid>100301</if_sid>
+    <list field="win.eventdata.destinationIp" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (ip-part1): outbound connection to $(win.eventdata.destinationIp)</description>
+    <group>misp_ioc_t1,sgb_feed_ip,</group>
+  </rule>
+
+  <rule id="100385" level="10">
+    <if_sid>100304</if_sid>
+    <list field="win.eventdata.destinationIp" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 1, PowerShell) and sgb-feed IOC (ip-part1): outbound connection to $(win.eventdata.destinationIp)</description>
+    <group>misp_ioc_t1,sgb_feed_ip,</group>
+  </rule>
+
+  <rule id="100386" level="10">
+    <if_sid>100380</if_sid>
+    <list field="win.eventdata.destinationIp" lookup="address_match_key">etc/lists/misp-ip-t2</list>
+    <description>sgb-feed IOC (ip-part1) and MISP IOC (tier 2): outbound connection to $(win.eventdata.destinationIp)</description>
+    <group>misp_ioc_t2,sgb_feed_ip,</group>
+  </rule>
+
+  <rule id="100387" level="10">
+    <if_sid>100381</if_sid>
+    <list field="win.eventdata.destinationIp" lookup="address_match_key">etc/lists/misp-ip-t2</list>
+    <description>sgb-feed IOC (ip-part1, PowerShell) and MISP IOC (tier 2): outbound connection to $(win.eventdata.destinationIp)</description>
+    <group>misp_ioc_t2,sgb_feed_ip,</group>
+  </rule>
+
+  <rule id="100394" level="10">
+    <if_sid>100330</if_sid>
+    <action negate="yes">block</action>
+    <list field="dstip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t1,sgb_feed_ip,ioc_dir_dst,</group>
+  </rule>
+
+  <rule id="100395" level="10">
+    <if_sid>100331</if_sid>
+    <action negate="yes">block</action>
+    <list field="srcip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t1,sgb_feed_ip,ioc_dir_src,</group>
+  </rule>
+
+  <rule id="100396" level="10">
+    <if_sid>100332</if_sid>
+    <action negate="yes">block</action>
+    <list field="dstip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 2) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t2,sgb_feed_ip,ioc_dir_dst,</group>
+  </rule>
+
+  <rule id="100397" level="10">
+    <if_sid>100333</if_sid>
+    <action negate="yes">block</action>
+    <list field="srcip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 2) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t2,sgb_feed_ip,ioc_dir_src,</group>
+  </rule>
+
+  <rule id="100398" level="7">
+    <if_sid>100334</if_sid>
+    <list field="dstip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t1,misp_ioc_fw_block,sgb_feed_ip,ioc_dir_dst,</group>
+  </rule>
+
+  <rule id="100399" level="7">
+    <if_sid>100335</if_sid>
+    <list field="srcip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 1) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t1,misp_ioc_fw_block,sgb_feed_ip,ioc_dir_src,</group>
+  </rule>
+
+  <rule id="100388" level="7">
+    <if_sid>100336</if_sid>
+    <list field="dstip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 2) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t2,misp_ioc_fw_block,sgb_feed_ip,ioc_dir_dst,</group>
+  </rule>
+
+  <rule id="100389" level="7">
+    <if_sid>100337</if_sid>
+    <list field="srcip" lookup="address_match_key">etc/lists/sgb-feed-ip-part1</list>
+    <description>MISP IOC (tier 2) and sgb-feed IOC (ip-part1, firewall $(action)): $(srcip) to $(dstip):$(dstport) ($(protocol))</description>
+    <group>misp_ioc_fw_t2,misp_ioc_fw_block,sgb_feed_ip,ioc_dir_src,</group>
+  </rule>
 </group>

@@ -1,6 +1,6 @@
 {
+  "name": "ti-match-hash-sha1-endpoint",
   "type": "monitor",
-  "name": "ioc-fw-dst-t1",
   "monitor_type": "bucket_level_monitor",
   "enabled": true,
   "schedule": {
@@ -21,18 +21,26 @@
             "bool": {
               "filter": [
                 {
-                  "terms": {
-                    "rule.id": [
-                      "100330",
-                      "100334"
-                    ]
-                  }
-                },
-                {
                   "range": {
                     "timestamp": {
                       "gte": "now-5d"
                     }
+                  }
+                },
+                {
+                  "bool": {
+                    "should": [
+                      {
+                        "terms": {
+                          "ioc_hash.sha1": {
+                            "index": "ioc-hash-slots",
+                            "id": "sha1-1",
+                            "path": "values"
+                          }
+                        }
+                      }
+                    ],
+                    "minimum_should_match": 1
                   }
                 }
               ]
@@ -41,10 +49,10 @@
           "aggregations": {
             "g": {
               "terms": {
-                "field": "data.dstip",
+                "field": "ioc_hash.sha1",
                 "size": 100
               },
-              "aggregations": {
+              "aggs": {
                 "first": {
                   "min": {
                     "field": "timestamp"
@@ -67,6 +75,24 @@
                     "size": 10
                   }
                 },
+                "event": {
+                  "terms": {
+                    "field": "data.win.system.eventID",
+                    "size": 10
+                  }
+                },
+                "image": {
+                  "terms": {
+                    "field": "data.win.eventdata.image",
+                    "size": 20
+                  }
+                },
+                "parent": {
+                  "terms": {
+                    "field": "data.win.eventdata.parentImage",
+                    "size": 20
+                  }
+                },
                 "ids": {
                   "terms": {
                     "field": "id",
@@ -74,30 +100,6 @@
                     "order": {
                       "_key": "desc"
                     }
-                  }
-                },
-                "action": {
-                  "terms": {
-                    "field": "data.action",
-                    "size": 10
-                  }
-                },
-                "port": {
-                  "terms": {
-                    "field": "data.dstport",
-                    "size": 50
-                  }
-                },
-                "proto": {
-                  "terms": {
-                    "field": "data.protocol",
-                    "size": 10
-                  }
-                },
-                "src": {
-                  "terms": {
-                    "field": "data.srcip",
-                    "size": 50
                   }
                 }
               }

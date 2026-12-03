@@ -24,7 +24,8 @@
                   "terms": {
                     "rule.id": [
                       "100311",
-                      "100312"
+                      "100312",
+                      "100313"
                     ]
                   }
                 },
@@ -39,43 +40,68 @@
             }
           },
           "aggregations": {
-            "fail": {
-              "filter": {
-                "bool": {
-                  "filter": [
-                    {
-                      "term": {
-                        "rule.id": "100312"
-                      }
-                    },
-                    {
-                      "range": {
-                        "timestamp": {
-                          "lte": "now-30m"
+            "by_source": {
+              "terms": {
+                "field": "data.source",
+                "missing": "misp",
+                "size": 50
+              },
+              "aggregations": {
+                "fail": {
+                  "filter": {
+                    "bool": {
+                      "filter": [
+                        {
+                          "term": {
+                            "rule.id": "100312"
+                          }
+                        },
+                        {
+                          "range": {
+                            "timestamp": {
+                              "lte": "now-30m"
+                            }
+                          }
                         }
+                      ]
+                    }
+                  },
+                  "aggregations": {
+                    "last": {
+                      "max": {
+                        "field": "timestamp"
                       }
                     }
-                  ]
-                }
-              },
-              "aggregations": {
-                "last": {
-                  "max": {
-                    "field": "timestamp"
                   }
-                }
-              }
-            },
-            "ok": {
-              "filter": {
-                "term": {
-                  "rule.id": "100311"
-                }
-              },
-              "aggregations": {
-                "last": {
-                  "max": {
-                    "field": "timestamp"
+                },
+                "ok": {
+                  "filter": {
+                    "terms": {
+                      "rule.id": [
+                        "100311",
+                        "100313"
+                      ]
+                    }
+                  },
+                  "aggregations": {
+                    "last": {
+                      "max": {
+                        "field": "timestamp"
+                      }
+                    }
+                  }
+                },
+                "failing": {
+                  "bucket_selector": {
+                    "buckets_path": {
+                      "s": "ok>last",
+                      "f": "fail>last"
+                    },
+                    "script": {
+                      "source": "params.f > 0 && params.s < params.f",
+                      "lang": "painless"
+                    },
+                    "gap_policy": "insert_zeros"
                   }
                 }
               }
@@ -92,7 +118,7 @@
         "severity": "2",
         "condition": {
           "script": {
-            "source": "def a = ctx.results[0].aggregations; if (a == null || a.fail.doc_count == 0) { return false; } def f = a.fail.last.value; def s = a.ok.last.value; return s == null || s < f;",
+            "source": "def b = ctx.results[0].aggregations?.by_source?.buckets; return b != null && b.size() > 0;",
             "lang": "painless"
           }
         },
@@ -101,7 +127,7 @@
             "name": "telegram notify",
             "destination_id": "<NOTIFICATION_CHANNEL_ID>",
             "message_template": {
-              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nSeverity: {{ctx.trigger.severity}}\\nPeriod end: {{ctx.periodEnd}}\\nThe MISP IOC sync failed (rule 100312) and no later success (rule 100311) was recorded in the last 30 minutes. The reason is in full_log of the 100312 alert on the Wazuh manager.\"\n}",
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n \"text\": \"Wazuh Monitor {{ctx.monitor.name}} is in ALERT status.\\nTrigger: {{ctx.trigger.name}}\\nSeverity: {{ctx.trigger.severity}}\\nPeriod end: {{ctx.periodEnd}}\\nIOC feed sync failed for source(s): {{#ctx.results.0.aggregations.by_source.buckets}}{{key}} {{/ctx.results.0.aggregations.by_source.buckets}}\\nNo later success (rule 100311) for that source in the last 30 minutes. The reason is in full_log of the 100312 alert (data.source) on the Wazuh manager.\"\n}",
               "lang": "mustache"
             },
             "throttle_enabled": true,

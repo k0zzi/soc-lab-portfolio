@@ -37,6 +37,9 @@ more than detection.
 * Nothing is written if any hash type exceeds its slot capacity (no silent
   truncation) or shrinks below the shrink-guard limit compared with the
   previous run.
+* `--accept-shrink` (only together with `--write`) lets one run pass the shrink
+  guard after an operator has checked the drop; the summary then carries
+  `"shrink_guard": "accepted"`. An empty hash type is refused even then.
 * After the writes, every slot document is read back with a real-time GET
   (independent of the index refresh interval) and its `type`, `slot` and `count`
   are compared with what was sent. A document count query is not used: with a
@@ -66,10 +69,10 @@ them. Unknown sections or options are rejected.
 | Section | Option | Default |
 |---|---|---|
 | misp | url | https://10.1.30.15 |
-| misp | key_file | /etc/misp-ioc-sync/misp.key |
+| misp | key_file | /etc/ioc-feed-sync/misp.key |
 | misp | verify_tls / ca_file / timeout | false / (empty) / 120 |
 | indexer | url | https://127.0.0.1:9200 |
-| indexer | user / password_file | ioc_hash_writer / /etc/misp-ioc-sync/indexer-writer.pass |
+| indexer | user / password_file | ioc_hash_writer / /etc/ioc-feed-sync/indexer-writer.pass |
 | indexer | ca_file / index / timeout | /etc/wazuh-indexer/certs/root-ca.pem / ioc-hash-slots / 60 |
 | hash_slots | window_days | 30 |
 | hash_slots | page_size / max_pages | 5000 / 600 |
@@ -89,8 +92,9 @@ required.
 ## Deployment on a Wazuh manager
 
 1. **Script and secrets.** Install the script as `/usr/local/sbin/misp_hash_slots.py` (owner root, mode 0755).
-   The MISP key and the indexer account's password are read from files under `/etc/misp-ioc-sync/`
-   (owner root, mode 0600), the directory the list synchronisation already uses.
+   The MISP key and the indexer account's password are read from files under `/etc/ioc-feed-sync/`
+   (owner root, mode 0600), the directory the feed list synchronisation already uses (until 0.2.1:
+   `/etc/misp-ioc-sync/`).
 2. **Index, role and account.** In Dev Tools of the Wazuh dashboard (the account itself is created in the
    dashboard under Indexer management, Security, Internal users, so that its password never appears in a request):
 
@@ -195,8 +199,10 @@ The publish window counts from each event's publish time. When MISP stops receiv
 empties and the shrink guard refuses the next write (the previous slots stay in place); a later bulk publication
 fills the window again, and when it ages out the guard can refuse again. In the lab the feed fetch was off from
 30 Sep to 2 Nov 2026; after it was turned back on the MD5 count stayed below half of the previous run, so the guard
-keeps refusing and rule `100342` fires every day. This was accepted as it is. A one-off run with a lower
-`shrink_guard_percent` in a `--config` file would reset the baseline; it was not done.
+kept refusing and rule `100342` fired every day. Version 0.2.1 added `--accept-shrink` for this case; the lab's log
+shows one write with `"shrink_guard": "accepted"`, and the runs since then succeed. The window has shrunk with the
+publications: the runs of 3 Dec 2026 found 5,933 hash attributes in the 30-day window (231,141 on 2 Nov 2026, right
+after the feed fetch was turned back on).
 
 ## Tests
 

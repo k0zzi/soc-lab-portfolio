@@ -162,7 +162,7 @@ class SlotTests(unittest.TestCase):
     def test_version(self):
         proc = subprocess.run([sys.executable, SCRIPT, "--version"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout.strip(), "misp_hash_slots.py 0.2.0")
+        self.assertEqual(proc.stdout.strip(), "misp_hash_slots.py 0.2.1")
 
     def test_dry_run_writes_nothing(self):
         self.misp_state["windowed"] = [attr("sha256", h(1, "sha256")), attr("md5", h(2, "md5"))]
@@ -312,6 +312,56 @@ class SlotTests(unittest.TestCase):
         self.misp_state["windowed"] = [attr("sha256", h(1, "sha256"))]
         code, _, _ = self.run_script("--write")
         self.assertEqual(code, 0)
+
+    def test_accept_shrink_lets_one_run_pass_and_records_it(self):
+        self.idx_state["previous"] = [{"type": "md5", "slot": 1, "count": 135539}]
+        self.misp_state["windowed"] = [attr("md5", h(n, "md5")) for n in range(1, 101)]
+        code, summary, _ = self.run_script("--write", "--accept-shrink")
+        self.assertEqual(code, 0, summary)
+        self.assertEqual(summary["shrink_guard"], "accepted")
+        self.assertEqual(summary["types"]["md5"]["previous"], 135539)
+        self.assertEqual(self.idx_state["docs"]["md5-1"]["count"], 100)
+        with open(self.log_file) as handle:
+            self.assertIn('"shrink_guard": "accepted"', handle.read())
+
+    def test_without_accept_shrink_the_same_drop_is_refused(self):
+        self.idx_state["previous"] = [{"type": "md5", "slot": 1, "count": 135539}]
+        self.misp_state["windowed"] = [attr("md5", h(n, "md5")) for n in range(1, 101)]
+        code, summary, _ = self.run_script("--write")
+        self.assertEqual(code, 3)
+        self.assertNotIn("shrink_guard", summary)
+        self.assertEqual(self.idx_state["docs"], {})
+
+    def test_accept_shrink_needs_write(self):
+        self.misp_state["windowed"] = [attr("md5", h(1, "md5"))]
+        code, summary, _ = self.run_script("--accept-shrink")
+        self.assertEqual(code, 1)
+        self.assertIn("needs --write", summary["error"])
+        self.assertFalse(self.misp_state["requests"])
+
+    def test_accept_shrink_still_refuses_an_empty_type(self):
+        self.idx_state["previous"] = [{"type": "sha1", "slot": 1, "count": 45000}]
+        self.misp_state["windowed"] = [attr("md5", h(1, "md5")), attr("sha256", h(1, "sha256"))]
+        code, summary, _ = self.run_script("--write", "--accept-shrink")
+        self.assertEqual(code, 3)
+        self.assertIn("sha1: empty", summary["error"])
+        self.assertEqual(self.idx_state["docs"], {})
+
+    def test_accept_shrink_still_refuses_overflow(self):
+        self.misp_state["windowed"] = [attr("sha256", h(n, "sha256")) for n in range(1, 4)]
+        code, summary, _ = self.run_script("--write", "--accept-shrink", extra={"slot_capacity": "2", "slots_sha256": "1"})
+        self.assertEqual(code, 3)
+        self.assertIn("exceed capacity", summary["error"])
+
+    def test_default_secret_paths_moved_to_ioc_feed_sync(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hs_mod", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.DEFAULTS["misp"]["key_file"], "/etc/ioc-feed-sync/misp.key")
+        self.assertEqual(mod.DEFAULTS["indexer"]["password_file"], "/etc/ioc-feed-sync/indexer-writer.pass")
+        with open(SCRIPT) as handle:
+            self.assertNotIn("/etc/misp-ioc-sync", handle.read())
 
     # ---- indexer behavior ---------------------------------------------
     def test_indexer_write_error(self):

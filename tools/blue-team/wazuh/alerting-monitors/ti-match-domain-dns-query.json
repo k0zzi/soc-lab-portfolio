@@ -1,0 +1,193 @@
+{
+  "type": "monitor",
+  "name": "ti-match-domain-dns-query",
+  "monitor_type": "bucket_level_monitor",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 1,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-alerts-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "terms": {
+                    "rule.groups": [
+                      "misp_ioc_domain_t1",
+                      "sgb_feed_domain",
+                      "ioc_domain_other_source"
+                    ]
+                  }
+                },
+                {
+                  "range": {
+                    "timestamp": {
+                      "gte": "now-5d"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "g": {
+              "terms": {
+                "script": {
+                  "source": "(doc.containsKey('data.ioc_domain.matched') && doc['data.ioc_domain.matched'].size() > 0 ? doc['data.ioc_domain.matched'].value : (doc.containsKey('data.misp_domain.matched') && doc['data.misp_domain.matched'].size() > 0 ? doc['data.misp_domain.matched'].value : (doc.containsKey('data.win.eventdata.queryName') && doc['data.win.eventdata.queryName'].size() > 0 ? doc['data.win.eventdata.queryName'].value : 'unknown')))",
+                  "lang": "painless"
+                },
+                "size": 100,
+                "min_doc_count": 1,
+                "shard_min_doc_count": 0,
+                "show_term_doc_count_error": false,
+                "order": [
+                  {
+                    "_count": "desc"
+                  },
+                  {
+                    "_key": "asc"
+                  }
+                ]
+              },
+              "aggregations": {
+                "agent": {
+                  "terms": {
+                    "field": "agent.name",
+                    "size": 20,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "last": {
+                  "max": {
+                    "field": "timestamp"
+                  }
+                },
+                "kind": {
+                  "terms": {
+                    "size": 10,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ],
+                    "script": {
+                      "source": "(doc.containsKey('data.ioc_domain.match_kind') && doc['data.ioc_domain.match_kind'].size() > 0 ? doc['data.ioc_domain.match_kind'].value : (doc.containsKey('data.misp_domain.match_kind') && doc['data.misp_domain.match_kind'].size() > 0 ? doc['data.misp_domain.match_kind'].value : (doc.containsKey('data.win.eventdata.queryName') && doc['data.win.eventdata.queryName'].size() > 0 ? 'exact' : null)))",
+                      "lang": "painless"
+                    }
+                  }
+                },
+                "query": {
+                  "terms": {
+                    "size": 50,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ],
+                    "script": {
+                      "source": "(doc.containsKey('data.ioc_domain.query') && doc['data.ioc_domain.query'].size() > 0 ? doc['data.ioc_domain.query'].value : (doc.containsKey('data.misp_domain.query') && doc['data.misp_domain.query'].size() > 0 ? doc['data.misp_domain.query'].value : (doc.containsKey('data.win.eventdata.queryName') && doc['data.win.eventdata.queryName'].size() > 0 ? doc['data.win.eventdata.queryName'].value : null)))",
+                      "lang": "painless"
+                    }
+                  }
+                },
+                "rule": {
+                  "terms": {
+                    "field": "rule.id",
+                    "size": 10,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "ids": {
+                  "terms": {
+                    "field": "id",
+                    "size": 50,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": {
+                      "_key": "desc"
+                    }
+                  }
+                },
+                "first": {
+                  "min": {
+                    "field": "timestamp"
+                  }
+                },
+                "groups": {
+                  "terms": {
+                    "field": "rule.groups",
+                    "size": 20
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "bucket_level_trigger": {
+        "id": "CrDtUqEBZ51tl-0jvJQC",
+        "name": "t",
+        "severity": "3",
+        "condition": {
+          "buckets_path": {
+            "doc_count": "_count"
+          },
+          "parent_bucket_path": "g",
+          "script": {
+            "source": "params.doc_count > 0",
+            "lang": "painless"
+          },
+          "gap_policy": "skip"
+        },
+        "actions": []
+      }
+    }
+  ]
+}

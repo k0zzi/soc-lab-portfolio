@@ -1,0 +1,245 @@
+{
+  "type": "monitor",
+  "name": "ti-match-ip-firewall-destination",
+  "monitor_type": "bucket_level_monitor",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 1,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-alerts-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "bool": {
+                    "should": [
+                      {
+                        "bool": {
+                          "filter": [
+                            {
+                              "terms": {
+                                "rule.groups": [
+                                  "misp_ioc_fw_t1",
+                                  "sgb_feed_ip"
+                                ]
+                              }
+                            },
+                            {
+                              "terms": {
+                                "rule.groups": [
+                                  "ioc_dir_dst"
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "terms": {
+                          "rule.id": [
+                            "100330",
+                            "100334"
+                          ]
+                        }
+                      }
+                    ],
+                    "minimum_should_match": 1
+                  }
+                },
+                {
+                  "range": {
+                    "timestamp": {
+                      "gte": "now-5d"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "g": {
+              "terms": {
+                "field": "data.dstip",
+                "size": 100,
+                "min_doc_count": 1,
+                "shard_min_doc_count": 0,
+                "show_term_doc_count_error": false,
+                "order": [
+                  {
+                    "_count": "desc"
+                  },
+                  {
+                    "_key": "asc"
+                  }
+                ]
+              },
+              "aggregations": {
+                "agent": {
+                  "terms": {
+                    "field": "agent.name",
+                    "size": 20,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "last": {
+                  "max": {
+                    "field": "timestamp"
+                  }
+                },
+                "port": {
+                  "terms": {
+                    "field": "data.dstport",
+                    "size": 50,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "src": {
+                  "terms": {
+                    "field": "data.srcip",
+                    "size": 50,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "proto": {
+                  "terms": {
+                    "field": "data.protocol",
+                    "size": 10,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "action": {
+                  "terms": {
+                    "field": "data.action",
+                    "size": 10,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "rule": {
+                  "terms": {
+                    "field": "rule.id",
+                    "size": 10,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": [
+                      {
+                        "_count": "desc"
+                      },
+                      {
+                        "_key": "asc"
+                      }
+                    ]
+                  }
+                },
+                "ids": {
+                  "terms": {
+                    "field": "id",
+                    "size": 50,
+                    "min_doc_count": 1,
+                    "shard_min_doc_count": 0,
+                    "show_term_doc_count_error": false,
+                    "order": {
+                      "_key": "desc"
+                    }
+                  }
+                },
+                "first": {
+                  "min": {
+                    "field": "timestamp"
+                  }
+                },
+                "groups": {
+                  "terms": {
+                    "field": "rule.groups",
+                    "size": 20
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "bucket_level_trigger": {
+        "id": "xLC9UqEBZ51tl-0jG4vl",
+        "name": "t",
+        "severity": "3",
+        "condition": {
+          "buckets_path": {
+            "doc_count": "_count"
+          },
+          "parent_bucket_path": "g",
+          "script": {
+            "source": "params.doc_count > 0",
+            "lang": "painless"
+          },
+          "gap_policy": "skip"
+        },
+        "actions": []
+      }
+    }
+  ]
+}

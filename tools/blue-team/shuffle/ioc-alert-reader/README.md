@@ -7,9 +7,9 @@ Alerting plugin of the Wazuh indexer; TheHive is the analyst-facing view. Wazuh 
 case object, so promoting an alert to a case stays an analyst action in TheHive.
 
 ```
-MISP -> CDB lists (misp-ioc-sync) -> Wazuh rules (Sysmon IP, DNS, firewall) -> wazuh-alerts-*
-     -> bucket-level monitors, one alert per indicator (engine keeps count, first/last seen, state)
-     -> this node, every 60 s: reads the Alerting API, asks MISP about the indicator
+MISP, sgb-feed -> CDB lists (ioc-feed-sync) -> Wazuh rules (Sysmon IP, DNS, firewall) -> wazuh-alerts-*
+     -> bucket-level monitors (ti-match-*), one alert per indicator (engine keeps count, first/last seen, state)
+     -> this node, every 60 s: reads the Alerting API, names the source(s), asks MISP when a MISP list matched
      -> one TheHive alert per engine alert
 ```
 
@@ -21,11 +21,11 @@ The hash monitors work the same way over `ioc_hash.*` fields that an ingest pipe
 
 | Field | Value |
 |---|---|
-| Title | `Threat Activity Detected (<indicator>, <source list>, <reporting hosts>)`, at most 256 bytes |
+| Title | `Threat Activity Detected (<indicator>, <source list(s)>, <reporting hosts>)`, at most 256 bytes; two sources are joined with `+` (`misp-domain-t1+sgb-feed-domain`) |
 | `sourceRef` | the engine alert id; `<id>\|<last seen ms>` for an alert opened after an analyst closed the previous one |
 | `date` | first seen in the monitor window at creation |
-| Tags | `misp-ioc`, `tier1`, `wazuh`, `ioc:<indicator>`, `engine-alert:<id>`, `monitor:<name>`, and `hash-type:<type>` for hash monitors. The feed-block monitors carry `feed-block` instead of `misp-ioc` and `tier1` |
-| Observable | the indicator (`ip`, `domain` or `hash`; a hash observable also carries `hash-type:<type>`). For a feed block the observable message reads `Threat feed block (OPNsense alias)` and it carries `feed-block` instead of `misp-ioc` and `tier1` |
+| Tags | one tag set per source: `misp-ioc` with `tier1` (a MISP tier 1 list matched) or `tier2` (only MISP tier 2), `sgb-feed`, `other-source`; then `wazuh`, `ioc:<indicator>`, `engine-alert:<id>`, `monitor:<name>`, and `hash-type:<type>` for hash monitors. The feed-block monitors carry `feed-block` instead. Tags are set when the alert is created; an update does not change them |
+| Observable | the indicator (`ip`, `domain` or `hash`; a hash observable also carries `hash-type:<type>`), with the same source tags and a message naming the source(s), for example `MISP IOC (tier 1) + sgb-feed IOC`. For a feed block the observable message reads `Threat feed block (OPNsense alias)` and it carries `feed-block` |
 | Description | header, monitor, engine alert id and state, when the engine alert opened, alarms in the window, first/last seen, match side, **Details** value lists, then the **MISP context** section |
 | Summary | `count=N first=<UTC> last=<UTC>` |
 | Comments | never written; they stay for analysts. TheHive's History tab records every update |
@@ -35,11 +35,20 @@ event id, DNS query, match kind, reporting host and rules, plus the latest alarm
 (least frequent values go first, oldest alarm ids first). Protocol and port are separate lists because a
 bucket aggregation cannot pair them.
 
-A feed block (monitors `ioc-fw-feed-block-dst` and `-src`: the firewall dropped an address that is on an external
-threat-feed alias, not a MISP match) has the source label `opnsense-feed-block`, makes **no MISP query** and has no
-MISP context section.
+**Sources.** The source label of an alert comes from the rule groups of its alarms (the monitors aggregate
+`rule.groups` per bucket): `misp_ioc_*_t1` gives `misp-<ip|domain>-t1`, `sgb_feed_*` gives `sgb-feed-<ip|domain>`,
+`ioc_domain_other_source` gives `other-source`, `misp_ioc_*_t2` gives `misp-<ip|domain>-t2`, in that order. An
+indicator on two sources is **one** alert that names both, as in the vendors: Splunk ES de-duplicates threat matches
+on the matched value and names the threat source in the title, Sentinel groups an indicator's alerts into one incident,
+QRadar indexes one offense per value. A bucket without the `groups` aggregation (an engine alert written before it was
+added) keeps the label of its monitor.
 
-**MISP context** comes from a live `attributes/restSearch` for the indicator (published events, IDS flag,
+A feed block (monitors `ioc-fw-feed-block-dst` and `-src`: the firewall dropped an address that is on an external
+threat-feed alias, not a list match) has the source label `opnsense-feed-block`, makes **no MISP query** and has no
+MISP context section. An alert without a MISP source (sgb-feed only) makes no MISP query either; its plan shows the
+MISP state `not applicable (no MISP match)`.
+
+**MISP context** (only when a MISP list matched) comes from a live `attributes/restSearch` for the indicator (published events, IDS flag,
 the same decay overrides the list sync uses) and lists the events (id, info, creating organisation,
 date, analysis state), attribute types and categories, tags, comments, first/last seen when MISP has
 them, the decay score under the lists' own policy (only when MISP returns one for the attribute), and links to the events. Example:
@@ -108,6 +117,7 @@ both write actions, on that one index and nothing else.
 | Indicator context in the alert | Sentinel's threat-intelligence templates join the indicator table and carry indicator fields into the alert (templates read in full); Splunk ES threat matching adds fields of the matched intelligence record to the notable (excerpts only); QRadar not checked for this point | **Deviation:** a live MISP query when the alert is written, not a join against a local indicator store. It shows MISP's current state, not the state at the last list refresh |
 | Watching the pipeline itself | Sentinel logs every automation rule run and its result in a health table and notes that a successful launch of a playbook says nothing about how it ended (both pages read in full). QRadar's technical blog describes a tracker rule that refreshes an expiring reference-set entry and a watcher rule that fires when it expires (read in full as a translated page; the blog says it is provided as is). Splunk's Monitoring Console shows skipped scheduled searches (page text as returned by a search); alerting on skips is community advice | A record written after the work, and a monitor that fires when no healthy record is fresh. **Deviation:** in the vendors' products the components log their own execution; here the node writes a custom record, so its own code decides what counts as healthy |
 | Title | Splunk ES default notable title `Threat Activity Detected ($threat_match_value$, $threat_source_id$, ...)` | Same pattern with the reporting host added |
+| Same indicator on two sources | Splunk ES de-duplicates the threat matches of a value and names the threat source; Sentinel groups the alerts of one indicator into one incident; QRadar indexes one offense per value (earlier sessions, Dec 2026) | One alert per indicator and monitor, naming every source |
 
 ### Documented deviations
 
@@ -121,7 +131,10 @@ both write actions, on that one index and nothing else.
 - **Firewall alerts show raw addresses.** The internal client is a plain IP; the reporting host is the firewall.
 - **MISP context is a live query**, with no confidence value and no threat level (see above).
 - Hash alerts exist for SHA256, MD5 and SHA1 only. IMPHASH is not matched (see the monitors README).
-- Tier 1 indicators only; the tier 2 list is not mirrored.
+- MISP tier 2 alone is not mirrored; a MISP tier 2 match on an indicator that another source also lists is named in
+  that alert.
+- **Tags are not updated.** When a second source appears on an open alert, its title and description name both
+  sources, but its tags keep the set of the first run.
 - **Feed blocks** are mirrored by their own monitors and labelled differently from MISP matches (see above). The
   six feed aliases share one rule label per direction, so the alert cannot name which feed list blocked the address.
 - **TheHive severity is fixed** (medium) for every alert; it does not follow the firewall action. The rule level in
@@ -167,7 +180,15 @@ monitors, MISP context for a hash that MISP does know, the heartbeat's `ok: fals
 query, a failing TheHive query, update or create), and a refused or dropped heartbeat write, the feed-block alerts (labels, no MISP query, update and closed
 handling, MISP down) and the source-side feed-block monitor.
 
-Not verified: monitor content for `ioc-fw-src-t1` and `ioc-fw-feed-block-src` on real alarms, `ioc-sysmon-ip-t1` on a real IOC connection
+Live (lab, 3 Dec 2026, reader 1.8 and 1.9): real DNS queries from the lab client for names on sgb-feed lists. A name
+on an sgb-feed list only opened an alert labelled `sgb-feed-domain` with the tag `sgb-feed`, no `misp-ioc` and no MISP
+section; names on MISP tier 1 and an sgb-feed list were labelled `misp-domain-t1+sgb-feed-domain` (title updated on
+the open alert); names on an sgb-feed list and MISP tier 2 were labelled `sgb-feed-domain+misp-domain-t2`. After the
+monitors were renamed (`ti-match-*`), the 16 open engine alerts still carried their old monitor names and were read
+through the old-name map (no alert created twice); a new alert opened under `ti-match-domain-dns-query` carried the
+tag `monitor:ti-match-domain-dns-query` (checked in TheHive).
+
+Not verified: monitor content for `ti-match-ip-firewall-source` and `ioc-fw-feed-block-src` on real alarms, `ti-match-ip-endpoint-network` on a real IOC connection
 (only synthetic events were seen), the Shuffle run-quota impact of a 60 s schedule (about 43,200 runs per 30
 days if the unit is workflow runs), `alertState=ACKNOWLEDGED` outside the lab's Wazuh 4.14.5, and whether the
 heartbeat monitor's 60-minute throttle suppresses a second message in a long outage (the setting was read back
@@ -180,6 +201,7 @@ from the live monitor; the test outage lasted 11 minutes).
    (check first that the mapping does not exist; the request replaces it).
 2. Create the monitors from [`../../wazuh/alerting-monitors/`](../../wazuh/alerting-monitors/): six for IP
    addresses and domains (two of them for firewall feed blocks), three for hashes (the hash monitors need the slot index and its documents first).
+   The reader knows the monitors by name (`MONITORS`); keep the names of the files.
 3. In a Shuffle workflow add three HTTP nodes that only carry credentials, plus the Python node:
    - `http_1`: `username` and `password` parameters of the indexer account,
    - `http_2`: `headers` parameter `Authorization: Bearer <TheHive service account key>`,
@@ -204,7 +226,9 @@ from the live monitor; the test outage lasted 11 minutes).
 
 Constants at the top of the script: `SOURCE`, `ALERT_TYPE`, `INDEXER_URL`, `THEHIVE_URL`, `MISP_URL`,
 `MISP_NODE`, `MISP_DECAY` and `MISP_DECAY_MODEL` (keep them equal to the list sync's decay settings),
-`MONITORS` (monitor name to indicator type, source list, match side, a `feed` flag for the feed-block monitors and, for hashes, label and hash type), `READ_STATES`, `MAX_ALERTS`
+`MONITORS` (monitor name to indicator type, default source label, match side, a `feed` flag for the feed-block monitors and, for hashes, label and hash type),
+`LEGACY_MONITOR_NAMES` (monitor names before the 3 Dec 2026 rename, read as the new ones; open engine alerts keep the
+name they were opened with), `GROUP_SOURCES` (rule group to source label, in naming order), `SOURCE_TEXT`, `READ_STATES`, `MAX_ALERTS`
 (500 per state), `MAX_TITLE_BYTES`, `MAX_DETAILS_BYTES`, `MAX_CONTEXT_BYTES`, `MAX_RUN_SECONDS`, `HEARTBEAT_INDEX`, `HEARTBEAT_ID`, `HEARTBEAT_TIMEOUT`.
 
 ## Tests
@@ -214,8 +238,9 @@ python3 tests/test_ioc_alert_reader.py
 ```
 
 Standard library only; it starts a fake Alerting API, a fake TheHive and a fake MISP on 127.0.0.1 and
-runs 171 checks. During development deliberate faults were injected into the node (31 for the original
-version, 14 more for the hash monitors, 20 more for the heartbeat, 6 more for the feed-block monitors) and each one was caught (the harness is not part of this repository).
+runs 205 checks. During development deliberate faults were injected into the node (31 for the original
+version, 14 more for the hash monitors, 20 more for the heartbeat, 6 more for the feed-block monitors, 1 more for the
+monitor rename) and each one was caught (the harness is not part of this repository).
 
 ## Sources
 
