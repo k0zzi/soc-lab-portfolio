@@ -17,28 +17,38 @@ to show how the system was reasoned about, not just that it runs.
 - **SIEM**: Wazuh (Sysmon-based endpoint telemetry, Suricata IDS/IPS
   network telemetry), tuned with the Olaf Hartong sysmon-modular
   community config plus custom correlation rules.
-- **Threat intelligence matching**: MISP indicators (IPv4 addresses and
-  domain names) are exported by a script into Wazuh CDB lists and matched
-  locally on the manager, so only matches leave the SIEM instead of every
-  event being looked up in MISP. IPv4 indicators are matched on Sysmon
-  network connections and on OPNsense firewall logs (both directions; a
-  blocked connection ranks lower than an allowed one). DNS
+- **Threat intelligence matching**: indicators (IPv4 addresses and domain
+  names) from more than one threat feed are exported by one script into
+  Wazuh CDB lists and matched locally on the manager, so only matches leave
+  the SIEM instead of every event being looked up in a feed. Each feed is a
+  source with its own section, schedule, lists and health record: MISP is
+  refreshed daily, and sgb-feed (a lab service that mirrors a national
+  threat feed) hourly, one list per published file. IPv4 indicators are
+  matched on Sysmon network connections and on OPNsense firewall logs (both
+  directions; a blocked connection ranks lower than an allowed one). DNS
   names are normalized (ASCII-only case folding, trailing dot, IDNA) and
   matched on label boundaries, including subdomains of domain-type
-  indicators. See
-  [tools/blue-team/wazuh/misp-ioc-sync/](tools/blue-team/wazuh/misp-ioc-sync/).
+  indicators, against the lists of every source. An event that matches two
+  sources stays one alert, and a child rule names the second source. See
+  [tools/blue-team/wazuh/ioc-feed-sync/](tools/blue-team/wazuh/ioc-feed-sync/).
 - **Alert layer (pilot)**: Wazuh Alerting monitors group the IOC alarms per
   indicator and keep the count, first/last seen and alert state in the
-  engine. A Shuffle node mirrors the open alerts into TheHive, one alert per
-  indicator, with the matched events summarised and MISP context (events,
-  tags, decay score) added. The vendor comparison and the documented
+  engine. There is one monitor per indicator type and place of the match
+  (`ti-match-<indicator>-<where>`, for example `ti-match-ip-firewall-destination`),
+  and each selects its alarms by rule group, not by rule id, so a new feed
+  source is covered without changing the monitors. A Shuffle node mirrors
+  the open alerts into TheHive, one alert per indicator, names the
+  source(s) from the rule groups of the matched alarms, summarises the
+  matched events and adds MISP context (events, tags, decay score) when a
+  MISP list matched. The vendor comparison and the documented
   deviations are in
   [tools/blue-team/shuffle/ioc-alert-reader/](tools/blue-team/shuffle/ioc-alert-reader/);
   the monitor definitions are in
   [tools/blue-team/wazuh/alerting-monitors/](tools/blue-team/wazuh/alerting-monitors/).
   The reader also writes a heartbeat record after every run, and a monitor sends a Telegram message when no healthy
-  record is fresh for 10 minutes. Further monitors send a Telegram message when the MISP list refresh or the hash
-  slot writer fails, or when Filebeat reports that the indexer rejected an alert.
+  record is fresh for 10 minutes. Further monitors send a Telegram message when a feed source's list refresh or the hash
+  slot writer fails, when a feed publishes a file that no source reads, or when Filebeat reports that the
+  indexer rejected an alert.
 - **Hash matching (pilot)**: file hashes do not use the CDB route, because Wazuh's decoders did not split
   the Sysmon hash string for Windows event-channel events in the lab. An ingest pipeline splits it into typed
   fields at index time, a script writes the last 30 days of published MISP hash indicators (SHA256, MD5,
@@ -52,7 +62,10 @@ to show how the system was reasoned about, not just that it runs.
   (URL-table aliases) and answers names on a national feed's domain list with `0.0.0.0` (Unbound DNS blocklist).
   These lists are configured on the firewall and are not MISP data; the firewall configuration is not part of this
   repository. Address blocks raise Wazuh alerts (rules 100360 and 100361) that the alert layer mirrors into TheHive
-  with their own label; blocked DNS names are not reported to Wazuh yet.
+  with their own label. The same national feed is also matched in the SIEM through sgb-feed (see above), so a DNS
+  query for a listed name raises a Wazuh alert whether or not the resolver blocked it. The rule level does not
+  depend on the block: the Wazuh alert keeps the Sysmon query result (`0.0.0.0` when the resolver blocked the
+  name), but that value is not interpreted, and the TheHive alert does not show it.
 - **SOAR**: the alert layer above is the only IOC path into TheHive. The
   earlier IOC workflows, which queried MISP for every network, DNS or
   process-hash event with deduplication and fail-closed error handling, and
@@ -63,7 +76,7 @@ to show how the system was reasoned about, not just that it runs.
   unchanged.
 - **Case management**: TheHive + Cortex for incident triage.
 - **Detection-as-code**: Sigma and Wazuh rules, version-controlled,
-  scanned for secrets by gitleaks in CI on every push. The MISP sync script, the hash slot
+  scanned for secrets by gitleaks in CI on every push. The feed sync script, the hash slot
   writer, the domain matching integration, the Shuffle node code (domain workflow and alert
   reader) and the acceptance harness have unit tests (standard library only).
 - **Adversary emulation & detection validation**: Atomic Red Team
@@ -79,10 +92,10 @@ to show how the system was reasoned about, not just that it runs.
 tools/
   blue-team/
     wazuh/
-      local_rules/           — local detection rules (Suricata, Sysmon, Atomic Red Team, MISP IOC)
+      local_rules/           — local detection rules (Suricata, Sysmon, Atomic Red Team, threat-feed IOC)
       sysmon/                — Sysmon config and notes
-      misp-ioc-sync/         — MISP to Wazuh CDB list export, with tests and design notes
-      custom-integrations/   — domain matching integration (normalization, subdomains), with tests
+      ioc-feed-sync/         — threat feed (MISP, sgb-feed) to Wazuh CDB list sync, with tests and design notes
+      custom-integrations/   — domain matching integration for every feed's lists (normalization, subdomains) and its installer, with tests
       validation/            — acceptance harness for the domain IOC rules, with tests
       alerting-monitors/     — Wazuh Alerting monitors that group IOC alarms per indicator (IP, domain, hash), plus health and heartbeat monitors
       misp-hash-slots/       — MISP hash indicators to indexer slot documents for terms lookups, with tests
@@ -111,7 +124,9 @@ used alongside gitleaks CI.
 
 ## Status
 
-Work in progress. IPv4 and domain matching are live. The Alerting-based alert
+Work in progress. IPv4 and domain matching are live for MISP and sgb-feed;
+the sgb-feed domain lists were verified with real DNS queries from a lab
+client, the sgb-feed IPv4 rules only with `wazuh-logtest`. The Alerting-based alert
 layer is a pilot: the monitors for firewall destination matches and domain
 matches and the TheHive reader with MISP context have been verified on live
 traffic; the Sysmon IP monitor only with synthetic events sent to the analysis
@@ -124,8 +139,8 @@ feed-block label; the inbound feed-block monitor has not seen a real alarm yet.
 Hash matching is a pilot too: the chain from a Sysmon hash to a TheHive alert
 was verified end to end with a control value placed in a slot, but no hash
 listed in MISP has appeared in the lab's events yet. IPv6/CIDR indicators are
-not matched, MISP lists are not yet published to the firewall or the DNS
-resolver, and blocked DNS names do not raise a Wazuh alert yet. The MISP page
+not matched, and MISP lists are not yet published to the firewall or the DNS
+resolver. The MISP page
 under `docs/` covers the original per-event design and summarises the current
 one; the details are in the tool folders linked above.
 
