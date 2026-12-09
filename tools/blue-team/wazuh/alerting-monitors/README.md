@@ -69,12 +69,8 @@ monitors compare against slot documents. The health monitors are named after the
 - Some JSON files leave the `terms` ordering, `min_doc_count` and the trigger's `gap_policy` at their defaults, others
   write them out; the live monitors return them written out (and add `boost` and `from`/`to` ranges), so the files are
   equivalent to the live definitions, not byte-identical. Each file of this folder was compared with the live monitor
-  after normalising those differences (3 Dec 2026); the three monitors changed for the hash sync were entered from
-  these files (9 Dec 2026).
-- The two firewall match monitors also select the rule ids 100330/100334 (destination) and 100331/100335 (source).
-  The direction groups were added to the rules on 3 Dec 2026, so older alarms in the 5-day window carry no
-  `ioc_dir_*` group; the rule-id clause keeps them until they leave the window, and it is to be removed after
-  8 Dec 2026.
+  after normalising those differences (3 Dec 2026); the three monitors changed for the hash sync and the two firewall
+  match monitors were entered from these files (9 Dec 2026).
 
 ## Firewall block monitors
 

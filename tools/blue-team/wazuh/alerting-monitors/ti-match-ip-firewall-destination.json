@@ -21,39 +21,18 @@
             "bool": {
               "filter": [
                 {
-                  "bool": {
-                    "should": [
-                      {
-                        "bool": {
-                          "filter": [
-                            {
-                              "terms": {
-                                "rule.groups": [
-                                  "misp_ioc_fw_t1",
-                                  "sgb_feed_ip"
-                                ]
-                              }
-                            },
-                            {
-                              "terms": {
-                                "rule.groups": [
-                                  "ioc_dir_dst"
-                                ]
-                              }
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "terms": {
-                          "rule.id": [
-                            "100330",
-                            "100334"
-                          ]
-                        }
-                      }
-                    ],
-                    "minimum_should_match": 1
+                  "terms": {
+                    "rule.groups": [
+                      "misp_ioc_fw_t1",
+                      "sgb_feed_ip"
+                    ]
+                  }
+                },
+                {
+                  "terms": {
+                    "rule.groups": [
+                      "ioc_dir_dst"
+                    ]
                   }
                 },
                 {
