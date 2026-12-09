@@ -204,7 +204,7 @@
       <div class="vm-row"><span class="field">Storage pool</span><span class="val">sataProd.srv (ADATA SU650 SATA)</span></div>
       <div class="vm-row"><span class="field">VLAN</span><span class="val">30 — SOC · static IP · DHCP off</span></div>
       <div class="vm-row"><span class="field">Software</span><span class="val">MISP 2.5 branch (currently v2.5.40) · Apache2 · MariaDB · Redis · PHP 8.3</span></div>
-      <div class="vm-row"><span class="field">Consumers</span><span class="val">TheHive (native sync) · Wazuh manager (daily list export, hash slot writer) · Shuffle alert reader (context lookups) · OpenCTI (later)</span></div>
+      <div class="vm-row"><span class="field">Consumers</span><span class="val">TheHive (native sync) · Wazuh manager (feed list sync, hash sync) · Shuffle alert reader (context lookups) · OpenCTI (later)</span></div>
     </div>
   </div>
 
@@ -624,13 +624,6 @@ msftconnecttest\.com$|\.windowsupdate\.com$|
       </div>
     </div>
 
-    <div class="callout info">
-      <span class="callout-icon">→</span>
-      <div class="callout-body">
-        <strong>Deferred</strong>
-        Warninglist activation, the TheHive → MISP observable export (feeding analyst-confirmed IOCs from case work back into MISP), and Galaxy/MITRE ATT&CK tagging of MISP events are all still open. None of the three block anything already documented in this chapter — they extend it — and are picked up in a later pass once OpenCTI (Chapter 10) is in place and there's a full picture of what tagging scheme serves both platforms.
-      </div>
-    </div>
   </div>
 
   <!-- STEP 9: CURRENT DESIGN -->
@@ -638,18 +631,18 @@ msftconnecttest\.com$|\.windowsupdate\.com$|
     <div class="section-num">Step 09</div>
     <h2>The Current Design: Local Matching and an Alert Layer</h2>
 
-    <p>The redesign moves the comparison to where the events already are. MISP is read once a day; Wazuh and its indexer compare every event against the exported indicators; only the matches leave the SIEM. The pieces, each with its own README, tests and measurements in the repository:</p>
+    <p>The redesign moves the comparison to where the events already are. Each feed source is read on its own schedule (MISP once a day, sgb-feed every hour); Wazuh and its indexer compare every event against the exported indicators; only the matches leave the SIEM. The pieces, each with its own README, tests and measurements in the repository:</p>
 
     <div class="table-wrap">
       <table>
         <thead><tr><th>Piece</th><th>What It Does</th></tr></thead>
         <tbody>
-          <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/ioc-feed-sync">List export</a></td><td>A Wazuh command-module script pulls IPv4 and domain indicators (IDS flag set, warninglists applied, MISP decay model) once a day and at manager start, and writes four CDB lists: tier 1 (published events) and tier 2 (unpublished) for IPs and domains. Sizes on 26 Oct 2026: 33,224 / 118,399 IPs and 76,620 / 194 domains. A failed run keeps the previous lists and raises an alert.</td></tr>
-          <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/local_rules">Rules</a></td><td>Sysmon network connections (100301–100305), DNS queries (100320–100324; subdomains through a normalising integration script), OPNsense firewall logs in both directions (100330–100337; blocked connections rank lower) and blocks by the firewall's own threat-feed aliases (100360–100361).</td></tr>
-          <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/misp-hash-slots">Hash matching</a></td><td>Wazuh's decoders did not split the Sysmon hash string for event-channel events in the lab, so an <a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/ingest">ingest pipeline</a> splits it at index time, a script writes the last 30 days of published SHA256/MD5/SHA1 indicators into slot documents, and monitors compare the two with terms lookups. IMPHASH is deliberately not matched.</td></tr>
+          <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/ioc-feed-sync">List export</a></td><td>A Wazuh command-module script pulls IPv4 and domain indicators from each feed source into CDB lists, one run per source and at manager start: MISP once a day (IDS flag set, warninglists applied, MISP decay model; tier 1 from published and tier 2 from unpublished events), sgb-feed every hour (one list per published file). A failed run keeps the previous lists and raises an alert.</td></tr>
+          <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/local_rules">Rules</a></td><td>Sysmon network connections (100301–100305), DNS queries (100320–100324; subdomains through a normalising integration script), OPNsense firewall logs in both directions (100330–100337; blocked connections rank lower), the sgb-feed rules and the rules for an event on two sources (100325–100326, 100370–100399), and blocks by the firewall's own threat-feed aliases (100360–100361).</td></tr>
+          <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/ioc-hash-sync">Hash matching</a></td><td>Wazuh's decoders did not split the Sysmon hash string for event-channel events in the lab, so an <a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/ingest">ingest pipeline</a> splits it at index time, a script keeps SHA256/MD5/SHA1 indicators from MISP (and from flat lists or TAXII 2.1 collections when configured) in a store (60-day publish window, removed after 15 days unseen) and writes them into slot documents, and monitors compare the two with terms lookups. IMPHASH is deliberately not matched.</td></tr>
           <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/wazuh/alerting-monitors">Alert layer</a></td><td>Wazuh Alerting bucket-level monitors group the matches of the last 5 days per indicator (count, first/last seen, value lists) and keep the alert state in the engine.</td></tr>
           <tr><td><a href="https://github.com/k0zzi/soc-lab-portfolio/tree/main/tools/blue-team/shuffle/ioc-alert-reader">Alert reader</a></td><td>A stateless Shuffle node reads the open monitor alerts every 60 seconds and keeps one TheHive alert per indicator in step, with live MISP context (events, tags, decay score). Firewall feed blocks get their own label and no MISP lookup.</td></tr>
-          <tr><td>Health monitoring</td><td>The reader writes a heartbeat after every run; monitors send a Telegram message when the heartbeat is stale, when the list export or the hash slot writer fails, or when Filebeat reports that the indexer rejected an alert.</td></tr>
+          <tr><td>Health monitoring</td><td>The reader writes a heartbeat after every run; monitors send a Telegram message when the heartbeat is stale, when a feed source's list sync or a hash source's sync fails, when a hash type nears its slot capacity, when a feed publishes a file that no source reads, or when Filebeat reports that the indexer rejected an alert.</td></tr>
         </tbody>
       </table>
     </div>
@@ -657,12 +650,12 @@ msftconnecttest\.com$|\.windowsupdate\.com$|
     <div class="callout info">
       <span class="callout-icon">ℹ</span>
       <div class="callout-body">
-        <strong>How Far Each Part Was Verified</strong>
-        Domain matches and outbound firewall matches: real traffic, end to end into TheHive. Firewall feed blocks: one real blocked connection, end to end. Sysmon IP matches: synthetic events only. Inbound firewall matches: not yet seen on real alarms. Hashes: end to end with a control value placed in a slot; no hash listed in MISP has appeared in the lab's events yet. The heartbeat alert: a deliberate stop of the Shuffle orchestrator.
+        <strong>Verification</strong>
+        Domain matches and outbound firewall matches: real traffic, end to end into TheHive. Firewall feed blocks: a real blocked connection, end to end. Sysmon IP matches: synthetic events sent to the analysis socket. Hashes: end to end with a control value and a test source, with the name of the source in the TheHive alert. The heartbeat alert: a deliberate stop of the Shuffle orchestrator.
       </div>
     </div>
 
-    <p>What is still open: tier 2 indicators stay in Wazuh and are not mirrored to TheHive; IPv6 and CIDR indicators are not matched; MISP lists are not yet published to the firewall or the DNS resolver (the firewall blocks from its own external feed lists); and the monitors watch the same Filebeat and indexer path they depend on, so a complete stop of that path would go unnoticed.</p>
+    <p>Limits: tier 2 indicators stay in Wazuh and are not mirrored to TheHive; IPv6 and CIDR indicators are not matched; the firewall and the DNS resolver block with external feed lists, not with MISP lists; and the monitors watch the same Filebeat and indexer path they depend on, so a complete stop of that path would go unnoticed.</p>
   </div>
 
   <!-- TROUBLESHOOTING -->
@@ -757,18 +750,11 @@ msftconnecttest\.com$|\.windowsupdate\.com$|
           <tr><td>misp-dns-ioc (Shuffle)</td><td>Sysmon Event 22 → noise-filtered → MISP restSearch → TheHive</td><td class="warn-cell">● Retired 26 Oct 2026 (was: Verified)</td></tr>
           <tr><td>misp-network-ioc (Shuffle)</td><td>Sysmon Event 3 → RFC1918-filtered → MISP restSearch → TheHive</td><td class="warn-cell">● Retired 26 Oct 2026 (was: Verified)</td></tr>
           <tr><td>Proxmox snapshot</td><td>Taken after feed configuration, TheHive connector fix, and all three Shuffle workflows</td><td class="ok">● Taken</td></tr>
-          <tr><td>Local matching (Step 09)</td><td>Daily list export · CDB rules · hash slots · Alerting monitors · alert reader → TheHive · health monitors</td><td class="ok">● Pilot, running</td></tr>
+          <tr><td>Local matching (Step 09)</td><td>Feed list sync (MISP daily, sgb-feed hourly) · CDB rules · hash sync and slots · Alerting monitors · alert reader → TheHive · health monitors</td><td class="ok">● Running</td></tr>
         </tbody>
       </table>
     </div>
 
-    <div class="callout info">
-      <span class="callout-icon">→</span>
-      <div class="callout-body">
-        <strong>Deferred: Warninglists, Observable Export, Galaxy/ATT&CK Tagging</strong>
-        As covered in Step 08, these three extend this chapter's work rather than block it. They're picked up once OpenCTI (Chapter 10) is in place, so the tagging scheme and warninglist scope can be decided with both consumers in view rather than twice.
-      </div>
-    </div>
   </div>
 
   <!-- ROADMAP -->
@@ -787,7 +773,7 @@ msftconnecttest\.com$|\.windowsupdate\.com$|
       <li>Velociraptor — digital forensics and incident response <span class="badge done">Complete</span></li>
       <li>MISP — threat intelligence and IOC correlation <span class="badge done">Complete</span></li>
       <li>Atomic Red Team — detection validation of seven techniques <span class="badge done">Complete</span></li>
-      <li>IOC matching redesign — local matching, alert layer, hashes, health monitors <span class="badge next">Pilot</span></li>
+      <li>IOC matching redesign — local matching, alert layer, hashes, health monitors <span class="badge done">Running</span></li>
       <li>Enforcement — firewall and DNS blocking from threat-feed lists <span class="badge next">Partial</span></li>
       <li>OpenCTI — extended threat-intel graph layer</li>
       <li>Grafana (dashboards)</li>

@@ -31,7 +31,7 @@ to show how the system was reasoned about, not just that it runs.
   indicators, against the lists of every source. An event that matches two
   sources stays one alert, and a child rule names the second source. See
   [tools/blue-team/wazuh/ioc-feed-sync/](tools/blue-team/wazuh/ioc-feed-sync/).
-- **Alert layer (pilot)**: Wazuh Alerting monitors group the IOC alarms per
+- **Alert layer**: Wazuh Alerting monitors group the IOC alarms per
   indicator and keep the count, first/last seen and alert state in the
   engine. There is one monitor per indicator type and place of the match
   (`ti-match-<indicator>-<where>`, for example `ti-match-ip-firewall-destination`),
@@ -46,16 +46,18 @@ to show how the system was reasoned about, not just that it runs.
   the monitor definitions are in
   [tools/blue-team/wazuh/alerting-monitors/](tools/blue-team/wazuh/alerting-monitors/).
   The reader also writes a heartbeat record after every run, and a monitor sends a Telegram message when no healthy
-  record is fresh for 10 minutes. Further monitors send a Telegram message when a feed source's list refresh or the hash
-  slot writer fails, when a feed publishes a file that no source reads, or when Filebeat reports that the
-  indexer rejected an alert.
-- **Hash matching (pilot)**: file hashes do not use the CDB route, because Wazuh's decoders did not split
+  record is fresh for 10 minutes. Further monitors send a Telegram message when a feed source's list refresh or a
+  hash source's sync fails, when a hash type nears its slot capacity, when a feed publishes a file that no source
+  reads, or when Filebeat reports that the indexer rejected an alert.
+- **Hash matching**: file hashes do not use the CDB route, because Wazuh's decoders did not split
   the Sysmon hash string for Windows event-channel events in the lab. An ingest pipeline splits it into typed
-  fields at index time, a script writes the last 30 days of published MISP hash indicators (SHA256, MD5,
-  SHA1) into slot documents in the indexer, and three Alerting monitors compare the fields with those
-  documents through terms lookups; the alert layer above mirrors the result into TheHive. Only events that
+  fields at index time, a script keeps hash indicators (SHA256, MD5, SHA1) from MISP, and from flat lists or TAXII 2.1
+  collections when configured, in a store (each value until its source has not returned it for 15 days, or until
+  its `valid_until`) and writes them into slot documents in the indexer, and three Alerting monitors compare the
+  fields with those documents through terms lookups; the alert layer above mirrors the result into TheHive and names
+  the source(s) of a matched hash. Only events that
   Wazuh stores as alerts are searched, and IMPHASH is deliberately not matched. See
-  [tools/blue-team/wazuh/misp-hash-slots/](tools/blue-team/wazuh/misp-hash-slots/),
+  [tools/blue-team/wazuh/ioc-hash-sync/](tools/blue-team/wazuh/ioc-hash-sync/),
   [tools/blue-team/wazuh/ingest/](tools/blue-team/wazuh/ingest/) and
   [tools/blue-team/wazuh/alerting-monitors/](tools/blue-team/wazuh/alerting-monitors/).
 - **Enforcement (partial)**: OPNsense blocks addresses on external threat-feed lists in both directions
@@ -76,8 +78,8 @@ to show how the system was reasoned about, not just that it runs.
   unchanged.
 - **Case management**: TheHive + Cortex for incident triage.
 - **Detection-as-code**: Sigma and Wazuh rules, version-controlled,
-  scanned for secrets by gitleaks in CI on every push. The feed sync script, the hash slot
-  writer, the domain matching integration, the Shuffle node code (domain workflow and alert
+  scanned for secrets by gitleaks in CI on every push. The feed sync and hash sync
+  scripts, the domain matching integration, the Shuffle node code (domain workflow and alert
   reader) and the acceptance harness have unit tests (standard library only).
 - **Adversary emulation & detection validation**: Atomic Red Team
   techniques run against live telemetry — each result (caught, missed,
@@ -98,7 +100,7 @@ tools/
       custom-integrations/   — domain matching integration for every feed's lists (normalization, subdomains) and its installer, with tests
       validation/            — acceptance harness for the domain IOC rules, with tests
       alerting-monitors/     — Wazuh Alerting monitors that group IOC alarms per indicator (IP, domain, hash), plus health and heartbeat monitors
-      misp-hash-slots/       — MISP hash indicators to indexer slot documents for terms lookups, with tests
+      ioc-hash-sync/         — hash indicator store (MISP, flat lists, TAXII 2.1) to indexer slot documents for terms lookups, with tests
       ingest/                — ingest pipeline that splits Sysmon hashes into typed fields, and how to hook it in
     shuffle/
       shuffle-workflows/     — exported SOAR workflows (port-scan block, Telegram alert receiver, retired per-event IOC workflows)
@@ -124,24 +126,20 @@ used alongside gitleaks CI.
 
 ## Status
 
-Work in progress. IPv4 and domain matching are live for MISP and sgb-feed;
-the sgb-feed domain lists were verified with real DNS queries from a lab
-client, the sgb-feed IPv4 rules only with `wazuh-logtest`. The Alerting-based alert
-layer is a pilot: the monitors for firewall destination matches and domain
-matches and the TheHive reader with MISP context have been verified on live
-traffic; the Sysmon IP monitor only with synthetic events sent to the analysis
-socket, and the inbound firewall monitor not yet on real alarms. The reader's
-heartbeat and its Telegram notification were verified by stopping the Shuffle
-orchestrator on purpose (details in
-[tools/blue-team/shuffle/ioc-alert-reader/](tools/blue-team/shuffle/ioc-alert-reader/)).
-A real blocked connection to an address on a feed list reached TheHive with the
-feed-block label; the inbound feed-block monitor has not seen a real alarm yet.
-Hash matching is a pilot too: the chain from a Sysmon hash to a TheHive alert
-was verified end to end with a control value placed in a slot, but no hash
-listed in MISP has appeared in the lab's events yet. IPv6/CIDR indicators are
-not matched, and MISP lists are not yet published to the firewall or the DNS
-resolver. The MISP page
+Work in progress. IPv4 and domain matching run for MISP and sgb-feed. Verified on
+live traffic: the sgb-feed domain lists, with real DNS queries from a lab client;
+the firewall destination and domain monitors and the TheHive reader with MISP
+context; a real blocked connection to an address on a feed list, which reached
+TheHive with the feed-block label; the reader's heartbeat and its Telegram
+notification, by stopping the Shuffle orchestrator on purpose. The sgb-feed IPv4
+rules were checked with `wazuh-logtest`, and the Sysmon IP monitor with synthetic
+events sent to the analysis socket. Hash values are kept in a store per source
+(MISP, 60-day window); the chain from a Sysmon hash to a TheHive alert, with the
+name of the source, was verified end to end with a control value and a test
+source. IPv6 and CIDR indicators are not matched, and the firewall and the DNS
+resolver block with external feed lists, not with MISP lists. The MISP page
 under `docs/` covers the original per-event design and summarises the current
-one; the details are in the tool folders linked above.
+one; the details are in the tool folders linked above (verification:
+[tools/blue-team/shuffle/ioc-alert-reader/](tools/blue-team/shuffle/ioc-alert-reader/)).
 
 See the [live documentation](https://k0zzi.github.io/soc-lab-portfolio/) or the `docs/` folder for completed build steps.
