@@ -402,26 +402,44 @@
   </rule>
 </group>
 
-<group name="misp_hash_slots,">
+<group name="ioc_hash_sync,">
 
-  <!-- Output of misp_hash_slots.py as run by the Wazuh command module (location: command_misp-hash-slots) -->
+  <!-- Output of ioc_hash_sync.py as run by the Wazuh command module, one wodle per source
+       (tag ioc-hash-sync-<source>, location command_ioc-hash-sync-<source>). location uses osmatch
+       by default (Wazuh 4.14 rules syntax). The source is in data.source. The output carries no
+       "program" field on purpose (data.program is an object in Wazuh's mapping).
+       Until 9 Dec 2026: misp_hash_slots.py, location command_misp-hash-slots, group misp_hash_slots. -->
   <rule id="100340" level="0">
-    <location>command_misp-hash-slots</location>
-    <description>MISP hash slots event</description>
+    <location>^command_ioc-hash-sync-</location>
+    <description>IOC hash sync event</description>
   </rule>
 
   <rule id="100341" level="3">
     <if_sid>100340</if_sid>
     <match>"result": "ok"</match>
-    <description>MISP hash slots written OK</description>
+    <description>IOC hash sync finished OK</description>
   </rule>
 
   <rule id="100342" level="12">
     <if_sid>100340</if_sid>
     <match>"result": "error"</match>
-    <description>MISP hash slots FAILED, the reason is in full_log</description>
-    <group>misp_hash_slots_failure,</group>
+    <description>IOC hash sync FAILED, the source and the reason are in full_log</description>
+    <group>ioc_hash_sync_failure,</group>
   </rule>
+
+  <!-- The run is OK, but a hash type is at or above the capacity warning threshold of its slots,
+       or values were evicted because a type was full. A child of 100341, so the run still counts
+       as a success (the monitor hash-list-update-failed takes 100341 and 100343 as success). -->
+  <rule id="100343" level="10">
+    <if_sid>100341</if_sid>
+    <match>"capacity_warning": true</match>
+    <description>IOC hash sync OK, but the hash slots are near capacity or values were evicted (see full_log)</description>
+    <group>ioc_hash_capacity,</group>
+  </rule>
+
+</group>
+
+<group name="filebeat,">
 
   <rule id="100350" level="10" ignore="60">
     <location>/var/log/filebeat/filebeat</location>

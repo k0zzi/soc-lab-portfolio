@@ -38,6 +38,15 @@
                             "path": "values"
                           }
                         }
+                      },
+                      {
+                        "terms": {
+                          "ioc_hash.sha1": {
+                            "index": "ioc-hash-slots",
+                            "id": "sha1-2",
+                            "path": "values"
+                          }
+                        }
                       }
                     ],
                     "minimum_should_match": 1

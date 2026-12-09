@@ -1,0 +1,84 @@
+{
+  "name": "hash-list-near-capacity",
+  "type": "monitor",
+  "monitor_type": "query_level_monitor",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 60,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-alerts-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "term": {
+                    "rule.id": "100343"
+                  }
+                },
+                {
+                  "range": {
+                    "timestamp": {
+                      "gte": "now-70m"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "sources": {
+              "terms": {
+                "field": "data.source",
+                "missing": "misp",
+                "size": 20
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "query_level_trigger": {
+        "name": "Hash slots near capacity",
+        "severity": "3",
+        "condition": {
+          "script": {
+            "source": "ctx.results[0].hits.total.value > 0",
+            "lang": "painless"
+          }
+        },
+        "actions": [
+          {
+            "name": "telegram notify",
+            "destination_id": "<NOTIFICATION_CHANNEL_ID>",
+            "message_template": {
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🟡 <b>SOC Infrastructure WARNING</b>\\n<b>Hash list near capacity</b>\\n<b>Component:</b> Wazuh manager (ioc_hash_sync)\\n\\nReported by source: {{#ctx.results.0.aggregations.sources.buckets}}{{key}} {{/ctx.results.0.aggregations.sources.buckets}}\\nA hash type is at or above 90 % of its slot capacity, or values seen least recently were removed because a type was full.\\n\\n<b>Check:</b> the capacity block of the rule 100343 alert in Wazuh (used %, evicted per type); more slots need a change of the hash monitors.\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
+              "lang": "mustache"
+            },
+            "throttle_enabled": true,
+            "subject_template": {
+              "source": "Alerting Notification action",
+              "lang": "mustache"
+            },
+            "throttle": {
+              "value": 60,
+              "unit": "MINUTES"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

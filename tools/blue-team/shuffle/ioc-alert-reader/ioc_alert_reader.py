@@ -33,8 +33,13 @@ from datetime import datetime, timezone
 # The MISP lookup runs only when a MISP list matched. Buckets without the "groups" sub-aggregation keep the v1.7 label.
 # v1.9 reads the renamed TI match monitors (ti-match-<indicator>-<where it matched>); the old names are accepted
 # through LEGACY_MONITOR_NAMES so engine alerts opened before the rename keep updating the same TheHive alert.
+# v2.0 names the source(s) of a HASH match: the hash monitors match against the union of all hash sources, so the
+# reader asks the attribution documents of the slot index (src-<source>-<type>-<n>, field "members", written by
+# ioc_hash_sync.py) which source(s) list the matched value. Source "misp" keeps the label misp-hash-t1; any other
+# source is labelled <source>-hash. When the lookup fails or finds nothing the label is hash-source-unknown and the
+# MISP context is still asked for. Needs read access to the slot index (role in hash-sources/role.json).
 # ---------------------------------------------------------------------------
-VERSION = "1.9"
+VERSION = "2.0"
 DRY_RUN = True                       # True: plan only, NOTHING is written
 SOURCE = "wazuh-alerting-pilot"      # TheHive alert source (pilot)
 ALERT_TYPE = "wazuh-ioc"
@@ -63,6 +68,10 @@ THEHIVE_NODE = "http_2"
 HEARTBEAT_INDEX = "ioc-reader-heartbeat"   # single document, overwritten after every live run
 HEARTBEAT_ID = "reader"
 HEARTBEAT_TIMEOUT = 10
+HASH_SLOT_INDEX = "ioc-hash-slots"         # attribution documents of ioc_hash_sync.py
+HASH_SOURCE_TIMEOUT = 10
+HASH_SOURCE_UNKNOWN = "hash-source-unknown"
+HASH_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 # monitor name -> how to present its alerts. "source" is the list the indicator comes from
 # (Splunk's threat_source_id), "side" which side of the event matched.
@@ -99,6 +108,37 @@ GROUP_SOURCES = (("misp_ioc_domain_t1", "misp-domain-t1"), ("misp_ioc_t1", "misp
                  ("misp_ioc_domain_t2", "misp-domain-t2"), ("misp_ioc_t2", "misp-ip-t2"), ("misp_ioc_fw_t2", "misp-ip-t2"))
 SOURCE_TEXT = (("misp-", "-t1", "MISP IOC (tier 1)"), ("sgb-feed-", "", "sgb-feed IOC"),
                ("other-source", "", "IOC (other source)"), ("misp-", "-t2", "MISP IOC (tier 2)"))
+
+
+def is_misp(label):
+    return label.startswith("misp-") and label[-3:] in ("-t1", "-t2")
+
+
+def hash_label(source):
+    return "misp-hash-t1" if source == "misp" else source + "-hash"
+
+
+def hash_sources(value, htype, user, secret, ctx):
+    """Labels of the hash sources that list this value (attribution documents of the slot index).
+    Returns (labels, error); labels is [HASH_SOURCE_UNKNOWN] when nothing usable comes back."""
+    body = {"size": 50, "_source": ["source"],
+            "query": {"bool": {"filter": [{"term": {"type": htype}}, {"term": {"members": value}}]}}}
+    try:
+        status, res = http_call("POST", "%s/%s/_search" % (INDEXER_URL, HASH_SLOT_INDEX), body=body,
+                                basic=(user, secret), ctx=ctx, timeout=HASH_SOURCE_TIMEOUT)
+    except Exception as e:
+        return [HASH_SOURCE_UNKNOWN], "hash source lookup failed (%s)" % type(e).__name__
+    if status != 200 or not isinstance(res, dict):
+        return [HASH_SOURCE_UNKNOWN], "hash source lookup failed (status %s)" % status
+    names = set()
+    for hit in (res.get("hits") or {}).get("hits") or []:
+        src = (hit.get("_source") or {}).get("source") if isinstance(hit, dict) else None
+        if isinstance(src, str) and HASH_SOURCE_RE.match(src):
+            names.add(src)
+    if not names:
+        return [HASH_SOURCE_UNKNOWN], None
+    # MISP first (it keeps the label of earlier alerts), then the others by name
+    return [hash_label(n) for n in sorted(names, key=lambda n: (n != "misp", n))], None
 # bucket sub-aggregation -> label; counted lists show "value (n)", ids are plain
 DETAIL_FIELDS = (("action", "Action", True), ("proto", "Protocol", True), ("port", "Port", True),
                  ("src", "Source IP", True), ("dst", "Destination IP", True), ("image", "Process", True),
@@ -191,6 +231,11 @@ def source_text(labels):
     for prefix, suffix, text in SOURCE_TEXT:
         if any(l.startswith(prefix) and l.endswith(suffix) for l in labels) and text not in out:
             out.append(text)
+    for l in labels:
+        if l.endswith("-hash") and not is_misp(l):
+            out.append("%s IOC" % l[:-len("-hash")])
+        elif l == HASH_SOURCE_UNKNOWN:
+            out.append("IOC (source unknown)")
     return " + ".join(out) or "IOC"
 
 
@@ -483,9 +528,17 @@ def sync(fe):
         count = int(bucket.get("doc_count") or 0)
         first_ms = to_ms((bucket.get("first") or {}).get("value") or 0)
         last_ms = to_ms((bucket.get("last") or {}).get("value") or 0)
-        labels = [mon["source"]] if mon.get("feed") else bucket_sources(bucket, mon)
+        if mon.get("feed"):
+            labels = [mon["source"]]
+        elif mon["dtype"] == "hash":
+            labels, herr = hash_sources(indicator, mon["htype"], ix_user, ix_pass, ctx)  # ioc_hash.* is lowercased at ingest
+            if herr:
+                out["errors"].append("%s: %s" % (engine_id, herr))
+        else:
+            labels = bucket_sources(bucket, mon)
         source = "+".join(labels)
-        has_misp = any(l.startswith("misp-") for l in labels)
+        # an unknown hash source may still be MISP: ask MISP so the analyst gets the context
+        has_misp = any(is_misp(l) for l in labels) or labels == [HASH_SOURCE_UNKNOWN]
         title = build_title(indicator, source, agents)
         description = build_description(engine, mon, indicator, count, first_ms, last_ms, lists, source)
         summary = "count=%d first=%s last=%s" % (count, iso_ms(first_ms), iso_ms(last_ms))
@@ -554,14 +607,17 @@ def sync(fe):
             base_tags = ["feed-block"]
         else:
             base_tags = []
-            if any(l.startswith("misp-") and l.endswith("-t1") for l in labels):
+            if any(is_misp(l) and l.endswith("-t1") for l in labels):
                 base_tags += ["misp-ioc", "tier1"]
-            elif has_misp:
+            elif any(is_misp(l) for l in labels):
                 base_tags += ["misp-ioc", "tier2"]
             if any(l.startswith("sgb-feed-") for l in labels):
                 base_tags.append("sgb-feed")
             if "other-source" in labels:
                 base_tags.append("other-source")
+            base_tags += ["ioc-source:" + l[:-len("-hash")] for l in labels if l.endswith("-hash") and not is_misp(l)]
+            if HASH_SOURCE_UNKNOWN in labels:
+                base_tags.append(HASH_SOURCE_UNKNOWN)
         body_new = {"type": ALERT_TYPE, "source": SOURCE, "sourceRef": source_ref,
                     "title": title, "description": description, "summary": summary,
                     "severity": 2, "tlp": 2, "pap": 2, "date": first_ms,

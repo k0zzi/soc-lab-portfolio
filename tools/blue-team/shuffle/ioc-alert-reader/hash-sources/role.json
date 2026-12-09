@@ -1,0 +1,15 @@
+{
+  "description": "Reads the IOC hash slot index (attribution documents) to name the source of a hash match",
+  "cluster_permissions": [],
+  "index_permissions": [
+    {
+      "index_patterns": [
+        "ioc-hash-slots"
+      ],
+      "allowed_actions": [
+        "read"
+      ]
+    }
+  ],
+  "tenant_permissions": []
+}

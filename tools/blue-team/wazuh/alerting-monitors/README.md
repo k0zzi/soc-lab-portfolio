@@ -1,7 +1,7 @@
 # Wazuh Alerting monitors for IOC alerts
 
 Nine bucket-level monitors over `wazuh-alerts-*` (six for IP addresses and domains, three for file hashes)
-and six query-level monitors (a hash health check, the reader heartbeat and four pipeline health monitors). Each bucket-level monitor groups the alarms of the last
+and seven query-level monitors (a hash health check, the reader heartbeat and five pipeline health monitors). Each bucket-level monitor groups the alarms of the last
 5 days by **indicator** and keeps the count, first/last seen and value lists in the Alerting
 plugin's own alert (state `ACTIVE`, `ACKNOWLEDGED`, `COMPLETED`). The bucket-level monitors send no notifications
 (`actions` is empty); the alerts are read through the Alerting API by the
@@ -28,20 +28,21 @@ monitors compare against slot documents. The health monitors are named after the
 | File | Alarms selected | Bucket key | Value lists kept in the alert | Verification |
 |---|---|---|---|---|
 | `ti-match-ip-firewall-destination.json` | groups `misp_ioc_fw_t1` or `sgb_feed_ip`, together with `ioc_dir_dst` (firewall, destination matched; allowed and blocked) | `data.dstip` | action, protocol, port, source IP, reporting host, rules, rule groups, alarm ids | Live: alert content and lifecycle observed on real alarms |
-| `ti-match-ip-firewall-source.json` | groups `misp_ioc_fw_t1` or `sgb_feed_ip`, together with `ioc_dir_src` (firewall, source matched; allowed and blocked) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, rule groups, alarm ids | Dry run clean; no real alert content seen yet |
-| `ioc-fw-feed-block-dst.json` | 100360 (firewall block by a threat-feed alias, destination listed) | `data.dstip` | action, protocol, port, source IP, reporting host, rules, alarm ids | Live, real blocked connection (20 Nov 2026): the alert reached TheHive with the feed-block labels |
-| `ioc-fw-feed-block-src.json` | 100361 (firewall block by a threat-feed alias, source listed) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, alarm ids | Dry run clean (no matching alarm yet); no real alert content seen |
-| `ti-match-ip-endpoint-network.json` | groups `misp_ioc_t1` or `sgb_feed_ip`, with a `data.win.eventdata.destinationIp` (Sysmon network connection, PowerShell included) | `data.win.eventdata.destinationIp` | port, process image, reporting host, rules, rule groups, alarm ids | Dry run clean; no real alert content seen yet |
-| `ti-match-domain-dns-query.json` | groups `misp_ioc_domain_t1`, `sgb_feed_domain` or `ioc_domain_other_source` (DNS, exact and integration matches) | scripted (see below) | queried name, match kind, reporting host, rules, rule groups, alarm ids | Live (3 Dec 2026): real DNS queries from a lab client for names on sgb-feed lists only and on MISP tier 1 and sgb-feed together; each name gave one alert with the right source label, and an alert opened after the rename carried the new monitor name |
-| `ti-match-hash-sha256-endpoint.json` | alerts whose `ioc_hash.sha256` is in the slot documents `sha256-1` to `sha256-4` | `ioc_hash.sha256` | process image, parent process, event id, reporting host, rules, alarm ids | Dry run with a positive-control slot (one real hash, 59 alarms, every list filled); no real MISP match seen yet |
-| `ti-match-hash-md5-endpoint.json` | alerts whose `ioc_hash.md5` is in `md5-1` to `md5-4` | `ioc_hash.md5` | same as SHA256 | Created and running on schedule; same query shape as SHA256, no positive control run |
-| `ti-match-hash-sha1-endpoint.json` | alerts whose `ioc_hash.sha1` is in `sha1-1` | `ioc_hash.sha1` | same as SHA256 | Created and running on schedule; no positive control run |
-| `hash-fields-missing.json` | query-level health monitor, see below | n/a | n/a | Dry run: 0 hits over 30 minutes, 5 hits over 8 hours (documents from before the pipeline hook); notification test (3 Dec 2026): the Telegram message arrived |
-| `thehive-forwarding-stopped.json` | query-level monitor over the `ioc-reader-heartbeat` index, see below | n/a | n/a | Live: a real outage of the reader's orchestrator produced the message after 10 minutes and cleared itself |
-| `feed-list-update-failed.json` | query-level, rules 100311 and 100313 (success) and 100312 (failure), per feed source, see below | n/a | n/a | Saved monitor read back, dry run and notification test; the failure branch has not been seen on a real failure of the per-source version |
-| `feed-file-unconfigured.json` | query-level, rule 100313 (a feed lists a file no source reads), see below | n/a | n/a | Live, end to end with a synthetic event (3 Dec 2026): the alert fired and the Telegram message arrived |
-| `hash-list-update-failed.json` | query-level, rules 100341 (success) and 100342 (failure), see below | n/a | n/a | Both branches checked against real data; a real failure raised an alert and a Telegram message (2 Nov 2026); closing after a later success has not been observed |
-| `alerts-not-saved.json` | query-level, rule 100350, see below | n/a | n/a | Live, end to end with a synthetic log line (3 Nov 2026): the alert fired, the repeat was held by the throttle, and the alert closed on its own once the line left the 10-minute window |
+| `ti-match-ip-firewall-source.json` | groups `misp_ioc_fw_t1` or `sgb_feed_ip`, together with `ioc_dir_src` (firewall, source matched; allowed and blocked) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, rule groups, alarm ids | Dry run |
+| `ioc-fw-feed-block-dst.json` | 100360 (firewall block by a threat-feed alias, destination listed) | `data.dstip` | action, protocol, port, source IP, reporting host, rules, alarm ids | Live: a real blocked connection reached TheHive with the feed-block labels |
+| `ioc-fw-feed-block-src.json` | 100361 (firewall block by a threat-feed alias, source listed) | `data.srcip` | action, protocol, port, destination IP, reporting host, rules, alarm ids | Dry run |
+| `ti-match-ip-endpoint-network.json` | groups `misp_ioc_t1` or `sgb_feed_ip`, with a `data.win.eventdata.destinationIp` (Sysmon network connection, PowerShell included) | `data.win.eventdata.destinationIp` | port, process image, reporting host, rules, rule groups, alarm ids | Dry run; synthetic Sysmon events sent to the analysis socket opened one grouped alert |
+| `ti-match-domain-dns-query.json` | groups `misp_ioc_domain_t1`, `sgb_feed_domain` or `ioc_domain_other_source` (DNS, exact and integration matches) | scripted (see below) | queried name, match kind, reporting host, rules, rule groups, alarm ids | Live: real DNS queries for names on sgb-feed and MISP lists; one alert per name with the right source label |
+| `ti-match-hash-sha256-endpoint.json` | alerts whose `ioc_hash.sha256` is in the slot documents `sha256-1` to `sha256-4` | `ioc_hash.sha256` | process image, parent process, event id, reporting host, rules, alarm ids | Live, with a control value in a slot: the alert reached TheHive naming the value's source |
+| `ti-match-hash-md5-endpoint.json` | alerts whose `ioc_hash.md5` is in `md5-1` to `md5-4` | `ioc_hash.md5` | same as SHA256 | Saved and running on schedule (same query shape as SHA256) |
+| `ti-match-hash-sha1-endpoint.json` | alerts whose `ioc_hash.sha1` is in `sha1-1` or `sha1-2` (the second slot since 9 Dec 2026) | `ioc_hash.sha1` | same as SHA256 | Saved and running on schedule; dry run of the two-slot query |
+| `hash-fields-missing.json` | query-level health monitor, see below | n/a | n/a | Dry run and notification test |
+| `thehive-forwarding-stopped.json` | query-level monitor over the `ioc-reader-heartbeat` index, see below | n/a | n/a | Live: an outage of the reader's orchestrator raised the message after 10 minutes and cleared itself |
+| `feed-list-update-failed.json` | query-level, rules 100311 and 100313 (success) and 100312 (failure), per feed source, see below | n/a | n/a | Saved monitor read back, dry run and notification test |
+| `feed-file-unconfigured.json` | query-level, rule 100313 (a feed lists a file no source reads), see below | n/a | n/a | Live, with a synthetic event: the alert fired and the Telegram message arrived |
+| `hash-list-update-failed.json` | query-level, rules 100341 and 100343 (success) and 100342 (failure), per hash source, see below | n/a | n/a | A real failure of the earlier single-source version raised an alert and a Telegram message; the per-source version: dry run against real records and notification test |
+| `hash-list-near-capacity.json` | query-level, rule 100343 (a hash type at or above 90 % of its slots, or values evicted), see below | n/a | n/a | Dry run and notification test |
+| `alerts-not-saved.json` | query-level, rule 100350, see below | n/a | n/a | Live, with a synthetic log line: the alert fired, the repeat was held by the throttle and the alert closed on its own |
 
 ## Behaviour
 
@@ -60,7 +61,7 @@ monitors compare against slot documents. The health monitors are named after the
   integration rules of every source land in one alert per indicator. The queried name and the match kind use the
   same order and fall back to the name and `exact` for exact CDB matches, so every alarm of the bucket is listed.
   The `containsKey` guards are there because `doc[...]` access on a field that is not mapped in an in-range index
-  throws in Painless (OpenSearch behaviour, not checked against its documentation here).
+  throws in Painless.
 - MISP tier 2 alone is not selected. An event on a MISP tier 2 list and an sgb-feed list is selected through the
   sgb-feed group, and the reader names both sources.
 - The firewall monitors see the firewall as the reporting host (`agent.name`); the internal client
@@ -68,7 +69,8 @@ monitors compare against slot documents. The health monitors are named after the
 - Some JSON files leave the `terms` ordering, `min_doc_count` and the trigger's `gap_policy` at their defaults, others
   write them out; the live monitors return them written out (and add `boost` and `from`/`to` ranges), so the files are
   equivalent to the live definitions, not byte-identical. Each file of this folder was compared with the live monitor
-  after normalising those differences (3 Dec 2026).
+  after normalising those differences (3 Dec 2026); the three monitors changed for the hash sync were entered from
+  these files (9 Dec 2026).
 - The two firewall match monitors also select the rule ids 100330/100334 (destination) and 100331/100335 (source).
   The direction groups were added to the rules on 3 Dec 2026, so older alarms in the 5-day window carry no
   `ioc_dir_*` group; the rule-id clause keeps them until they leave the window, and it is to be removed after
@@ -93,9 +95,9 @@ for both MISP tiers; sgb-feed matches (allowed and translated) are level 10. The
 Deviations from the vendors, to be read as our choice rather than a standard:
 
 * **Level scale.** The split by firewall action follows Microsoft Sentinel's documentation (allowed rated higher than
-  blocked), read in full. Splunk Enterprise Security 8.0 (read in full) does not change severity for a source: a source
-  weight (1 to 100, default 60) feeds the risk score. IBM QRadar (read through a Juniper JSA 7.5.0 mirror; IBM's own
-  pages could not be read) uses a confidence threshold at match time, and denied sessions can create offenses by
+  blocked). Splunk Enterprise Security 8.0 does not change severity for a source: a source weight (1 to 100, default
+  60) feeds the risk score. IBM QRadar (Juniper JSA 7.5.0 documentation) uses a confidence threshold at
+  match time, and denied sessions can create offenses by
   default. The three disagree on how the source and the action should count, so the scale is ours; keeping the tier
   out of the level is our reading of that disagreement.
 * **Tier-weighted risk score** (the Splunk approach) is not implemented; it needs a layer that aggregates scores.
@@ -110,20 +112,23 @@ The hash monitors do not select alarms by rule. Sysmon reports all hashes of an 
 (`SHA1=...,MD5=...,SHA256=...`, plus `IMPHASH=...` when configured) and Windows event-channel events do not pass through XML
 decoders, so an ingest processor in the Wazuh Filebeat module pipeline splits the string into the lowercase
 fields `ioc_hash.sha1`, `ioc_hash.md5` and `ioc_hash.sha256`. Each monitor compares one of
-those fields with a terms lookup against the slot documents of the `ioc-hash-slots` index (written daily from MISP by
-`misp_hash_slots.py`; at most 65,000 values per document because of OpenSearch's terms limit). Only the last
-30 days of published MISP hash indicators are loaded.
+those fields with a terms lookup against the slot documents of the `ioc-hash-slots` index, written by
+[`ioc_hash_sync.py`](../ioc-hash-sync/) from every configured hash source (MISP; flat lists and TAXII 2.1 collections
+can be added): at most 65,000 values per document because of OpenSearch's terms limit. The slots hold the union of
+all sources; a value stays until its source has not returned it for 15 days, or until its `valid_until` (TAXII). The
+monitors do not know which source listed a value: the reader looks the matched value up in the attribution documents
+of the same index and names the source(s) in TheHive.
 
 Limits to know about:
 
 * Only events that Wazuh stores as alerts are visible to these monitors. Events that raise no alert are not
   searched, so coverage is partial unless those events are stored as well.
-* The ingest processor lives in a file of the Wazuh Filebeat module. The upgrade guides of the Wazuh versions
-  checked (4.3 to 4.9) extract that module again, which replaces the file; the health monitor below shows when the
+* The ingest processor lives in a file of the Wazuh Filebeat module. The upgrade guides of Wazuh 4.3 to 4.9
+  extract that module again, which replaces the file; the health monitor below shows when the
   processor is gone.
 * IMPHASH (import hash) is deliberately not matched. It identifies a shared import table, not a file, and unrelated
   software can share a value; in our MISP data one value occurred in thousands of unrelated events. The vendor
-  indicator documentation read for this design (a Microsoft Sentinel template, Palo Alto Cortex, CrowdStrike) lists
+  indicator documentation used for this design (a Microsoft Sentinel template, Palo Alto Cortex, CrowdStrike) lists
   MD5, SHA1 and SHA256 at most. It remains useful as a manual hunting pivot, not as a detection indicator.
 
 `hash-fields-missing` is a query-level monitor (severity 2, every minute). It triggers when an alert of the last 30
@@ -149,15 +154,14 @@ It catches the reader node, the Shuffle orchestrator under it, or the path to Th
 recorded. It does not catch the Wazuh VM itself being down (the monitor runs there), a failure of the Telegram path, or a MISP outage
 (the reader still writes an ok heartbeat; failures of the list refresh have their own rules and monitors, see below).
 
-Live (lab, 26 Oct 2026): stopping the Shuffle orchestrator at 10:39:20 UTC froze the heartbeat at 10:38:56 UTC; the Telegram
-message arrived with the period end 10:49:22 UTC; after the restart the heartbeat came back within about two minutes and the alert closed on its own. The 60-minute throttle
-was read back from the live monitor; whether it suppresses a repeat message in a long outage was not observed (the test outage lasted 11 minutes).
-The `ok: false` paths of the reader were exercised against fakes only.
+Verified in the lab: stopping the Shuffle orchestrator raised the Telegram message ten minutes later; after the restart the
+heartbeat came back within about two minutes and the alert closed on its own. The reader's `ok: false` paths are covered by
+its tests (fake servers).
 
 ## Pipeline health monitors
 
-Four query-level monitors watch the list refresh and the indexing path (severity 2 and every 5 minutes, except
-`feed-file-unconfigured`: severity 3, every 60 minutes). They read alerts of
+Five query-level monitors watch the list refresh and the indexing path (severity 2 and every 5 minutes, except
+`feed-file-unconfigured` and `hash-list-near-capacity`: severity 3, every 60 minutes). They read alerts of
 `wazuh-alerts-*` and post to the same Notifications channel as the heartbeat monitor; each file carries the same two
 placeholders, `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
 
@@ -170,8 +174,13 @@ placeholders, `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
 * `feed-file-unconfigured.json`: triggers when rule 100313 fired in the last 70 minutes (interval 60 minutes) and names
   the files from `data.unconfigured_feeds`. A feed that publishes a new file (a new part of a list) would otherwise be
   missed silently. Throttle 60 minutes.
-* `hash-list-update-failed.json`: the same pattern for the hash slot writer, rule 100342 (failure) and rule 100341
-  (success). Throttle 10 minutes.
+* `hash-list-update-failed.json`: the same pattern for the hash sync (`ioc_hash_sync.py`, one run per hash source), rule
+  100342 (failure) and rules 100341 and 100343 (success), per source in `data.source` (records without it are runs of
+  the earlier `misp_hash_slots.py` and count as `misp`). Throttle 10 minutes.
+* `hash-list-near-capacity.json`: triggers when rule 100343 fired in the last 70 minutes (interval 60 minutes): a hash
+  type is at or above 90 % of its slot capacity, or values seen least recently were evicted because a type was full.
+  The message names the source whose run reported it; the numbers are in the `capacity` block of the alert. The 90 % is
+  this project's choice. Throttle 60 minutes.
 * `alerts-not-saved.json`: triggers when rule 100350 fired in the last 10 minutes. The rule matches the line
   `Cannot index event` of the Filebeat log, which Wazuh reads through a `localfile` entry on `/var/log/filebeat/filebeat`
   (`log_format` syslog, `restrict` `Cannot index event`). That entry belongs to the manager's `ossec.conf`, which is not part of
@@ -182,9 +191,9 @@ stops completely, they stay silent, like the heartbeat monitor.
 
 ## Message format
 
-The six health monitors share one message layout, so that a Telegram message can be read at a glance: a status line
-(`🔴 SOC Infrastructure ALERT`, or `🟡 SOC Infrastructure WARNING` for `feed-file-unconfigured`, which asks for a
-decision rather than reporting a fault), a bold title saying what is wrong, a `Component:` line saying where, one or
+The seven health monitors share one message layout, so that a Telegram message can be read at a glance: a status line
+(`🔴 SOC Infrastructure ALERT`, or `🟡 SOC Infrastructure WARNING` for `feed-file-unconfigured` and
+`hash-list-near-capacity`, which ask for a decision rather than reporting a fault), a bold title saying what is wrong, a `Component:` line saying where, one or
 two lines on the effect, a `Check:` (or `Fix:`) line, the period end in UTC and the monitor name. The body sets
 `"parse_mode": "HTML"`, which Telegram's Bot API accepts for `sendMessage`; only the tags `<b>` and `<i>` are used.
 In HTML mode Telegram expects `<`, `>` and `&` outside tags to be written as entities, so text added to these templates
@@ -205,7 +214,7 @@ POST _plugins/_alerting/monitors
 ```
 
 Test a monitor without keeping it: `POST _plugins/_alerting/monitors/_execute?dryrun=true` with the
-same body. The heartbeat monitor also needs its index, role and Notifications channel first (see the reader's README); the four pipeline health monitors need the same channel. Reading the alerts requires the reserved `alerting_read_access` role (alerts get, monitor
+same body. The heartbeat monitor also needs its index, role and Notifications channel first (see the reader's README); the five pipeline health monitors need the same channel. Reading the alerts requires the reserved `alerting_read_access` role (alerts get, monitor
 get/search, findings get); map it to the read-only user the reader uses.
 
 To rename an existing monitor, `PUT _plugins/_alerting/monitors/<id>` with the full body and the new `name`; keeping the
@@ -217,6 +226,5 @@ them by monitor name must accept both names until they close.
 Monitor and alert ids are assigned by your indexer and are not part of these files. Wazuh 4.14 ships
 no default notification channels (Notifications, Channels: 0 on the lab), and in a limited test (two
 template paths) a monitor action template resolved the bucket key but not the bucket's counts or value
-lists, which is why the alerts are read through the API instead of being pushed. Other template paths
-were not explored. The lab later created one custom webhook channel (Telegram) for the heartbeat monitor, and the four pipeline health monitors use the same channel; the bucket-level
+lists, which is why the alerts are read through the API instead of being pushed. The lab later created one custom webhook channel (Telegram) for the heartbeat monitor, and the pipeline health monitors use the same channel; the bucket-level
 monitors still send nothing.

@@ -24,6 +24,7 @@ class World:
         self.patches, self.patch_fail, self.gets = [], False, []
         self.hb, self.hb_status, self.hb_drop, self.hb_auth, self.events = [], 201, False, None, []
         self.query_status, self.create_fail = 200, False
+        self.hash_sources, self.hash_status, self.hash_requests, self.hash_bad_hit = {}, 200, [], False
 
 
 W = World()
@@ -95,6 +96,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         b = self.body()
         p = self.path
+        if p == "/ioc-hash-slots/_search":
+            W.hash_requests.append((b, self.headers.get("Authorization")))
+            if W.hash_status != 200:
+                return self.reply(W.hash_status, {"error": "no permissions"})
+            flt = {list(x["term"])[0]: list(x["term"].values())[0] for x in b["query"]["bool"]["filter"]}
+            names = W.hash_sources.get(flt.get("members"), ["misp"])
+            hits = [{"_source": {"source": n}} for n in names]
+            if W.hash_bad_hit:
+                hits = [{"_source": {"source": "<b>x</b>"}}, {"_source": {}}, "junk"]
+            return self.reply(200, {"hits": {"hits": hits}})
         if p == "/attributes/restSearch":
             W.misp_requests.append((b, self.headers.get("Authorization")))
             if W.misp_status != 200:
@@ -686,8 +697,8 @@ check("H10 dry run plans the md5 alert, writes nothing",
       and r["plan"]["H10"]["title"] == "Threat Activity Detected (%s, misp-hash-t1, CLT601)" % HMD5, r)
 
 # H11 version and configuration
-check("H11 version is 1.9 and exactly three hash monitors are configured with the same list",
-      'VERSION = "1.9"' in SRC and len(re.findall(r'"source": "misp-hash-t1"', SRC)) == 3 and len(re.findall(r'"htype": "', SRC)) == 3, "")
+check("H11 version is 2.0 and exactly three hash monitors are configured with the same list",
+      'VERSION = "2.0"' in SRC and len(re.findall(r'"source": "misp-hash-t1"', SRC)) == 3 and len(re.findall(r'"htype": "', SRC)) == 3, "")
 
 # H12 IMPHASH is not mirrored: an engine alert of an imphash monitor is ignored, nothing is written
 reset()
@@ -711,8 +722,8 @@ t_after = time.time()
 check("B1 exactly one heartbeat PUT to the fixed document id", len(W.hb) == 1 and W.hb[0][0] == HB_PATH, W.hb)
 doc = W.hb[0][1] if W.hb else {}
 check("B1 document has exactly the agreed fields", set(doc) == HB_KEYS, sorted(doc))
-check("B1 ok true, version 1.9, counts match the run",
-      doc.get("ok") is True and doc.get("version") == "1.9" and doc.get("critical_errors") == 0 and doc.get("alerts_seen") == 1
+check("B1 ok true, version 2.0, counts match the run",
+      doc.get("ok") is True and doc.get("version") == "2.0" and doc.get("critical_errors") == 0 and doc.get("alerts_seen") == 1
       and doc.get("created") == 1 and doc.get("updated") == 0 and doc.get("recreated") == 0 and doc.get("errors") == 0, doc)
 try:
     lr = datetime.strptime(doc.get("last_run", ""), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
@@ -1086,6 +1097,99 @@ check("L4 legacy map is complete and points at configured monitors",
 # L5 feed-block monitors keep their names
 check("L5 feed-block monitor names unchanged", '"ioc-fw-feed-block-dst": {' in SRC and '"ioc-fw-feed-block-src": {' in SRC, "")
 
+
+# ---------------------------------------------------------------------------
+# V: hash sources named from the attribution documents (v2.0)
+# ---------------------------------------------------------------------------
+BASIC = "Basic " + base64.b64encode(b"u:p").decode()
+
+# V1 a hash listed only by another source: its label, its tag, no MISP tags and no MISP query
+reset()
+W.hash_sources = {H256: ["opencti"]}
+W.engine = [hash_alert("V1", "ti-match-hash-sha256-endpoint", H256)]
+r = run()
+a = alerts_for(H256)[0] if alerts_for(H256) else {}
+check("V1 title names the other source", a.get("title") == "Threat Activity Detected (%s, opencti-hash, CLT601)" % H256, a.get("title"))
+check("V1 tag ioc-source, no misp-ioc/tier1 tags", "ioc-source:opencti" in a.get("tags", []) and "misp-ioc" not in a.get("tags", [])
+      and "tier1" not in a.get("tags", []), a.get("tags"))
+check("V1 no MISP lookup, plan says not applicable", W.misp_requests == [] and r["plan"]["V1"]["misp"]["status"] == "not applicable (no MISP match)", r["plan"])
+check("V1 observable message names the source", a.get("observables", [{}])[0].get("message") == "opencti IOC", a.get("observables"))
+check("V1 no errors", r["errors"] == [] and r["critical_errors"] == 0, r["errors"])
+
+# V2 the lookup request: slot index, type and lowercase value, reader credentials
+q, auth = W.hash_requests[0] if W.hash_requests else ({}, None)
+flt = q.get("query", {}).get("bool", {}).get("filter", [])
+check("V2 attribution lookup by type and value with the reader's credentials",
+      {"term": {"type": "sha256"}} in flt and {"term": {"members": H256}} in flt and auth == BASIC and q.get("_source") == ["source"], q)
+
+# V3 listed by MISP and another source: both named, MISP first, MISP tags and context
+reset()
+W.hash_sources = {HMD5: ["zeta", "misp", "abuse"]}
+W.engine = [hash_alert("V3", "ti-match-hash-md5-endpoint", HMD5)]
+r = run()
+a = alerts_for(HMD5)[0] if alerts_for(HMD5) else {}
+check("V3 title names all sources, MISP first", a.get("title") == "Threat Activity Detected (%s, misp-hash-t1+abuse-hash+zeta-hash, CLT601)" % HMD5, a.get("title"))
+check("V3 tags: misp-ioc, tier1 and one ioc-source tag per other source",
+      {"misp-ioc", "tier1", "ioc-source:abuse", "ioc-source:zeta"} <= set(a.get("tags", [])), a.get("tags"))
+check("V3 MISP is asked", len(W.misp_requests) == 1, W.misp_requests)
+
+# V4 lookup refused (403): source unknown, non-critical error, MISP still asked, heartbeat ok
+reset()
+W.hash_status = 403
+W.engine = [hash_alert("V4", "ti-match-hash-sha1-endpoint", HSHA1)]
+r = run()
+a = alerts_for(HSHA1)[0] if alerts_for(HSHA1) else {}
+check("V4 label hash-source-unknown in title and tags", "hash-source-unknown" in a.get("title", "") and "hash-source-unknown" in a.get("tags", []), a)
+check("V4 error recorded, not critical, heartbeat ok", any("hash source lookup failed (status 403)" in e for e in r["errors"])
+      and r["critical_errors"] == 0 and r["heartbeat"].get("ok") is True, r)
+check("V4 MISP context still requested", len(W.misp_requests) == 1, W.misp_requests)
+check("V4 observable message says the source is unknown", a.get("observables", [{}])[0].get("message") == "IOC (source unknown)", a.get("observables"))
+
+# V5 nothing found (value left the lists meanwhile): unknown, no error
+reset()
+W.hash_sources = {H256: []}
+W.engine = [hash_alert("V5", "ti-match-hash-sha256-endpoint", H256)]
+r = run()
+check("V5 empty lookup: unknown label, no error", r["plan"]["V5"]["sources"] == ["hash-source-unknown"] and r["errors"] == [], r)
+
+# V6 junk in the hits is ignored
+reset()
+W.hash_bad_hit = True
+W.engine = [hash_alert("V6", "ti-match-hash-sha256-endpoint", H256)]
+r = run()
+check("V6 invalid source names are ignored", r["plan"]["V6"]["sources"] == ["hash-source-unknown"] and "<b>" not in json.dumps(W.alerts), r["plan"])
+
+# V7 a source called misp-backup is not MISP
+reset()
+W.hash_sources = {H256: ["misp-backup"]}
+W.engine = [hash_alert("V7", "ti-match-hash-sha256-endpoint", H256)]
+r = run()
+a = alerts_for(H256)[0] if alerts_for(H256) else {}
+check("V7 misp-backup-hash is not treated as MISP", "misp-ioc" not in a.get("tags", []) and W.misp_requests == []
+      and "ioc-source:misp-backup" in a.get("tags", []), a.get("tags"))
+
+# V8 a second source appears later: the open alert's title is updated
+reset()
+W.engine = [hash_alert("V8", "ti-match-hash-sha256-endpoint", H256)]
+run()
+W.hash_sources = {H256: ["misp", "opencti"]}
+r = run()
+a = alerts_for(H256)[0] if alerts_for(H256) else {}
+check("V8 title updated to name both sources", len(alerts_for(H256)) == 1 and a.get("title") == "Threat Activity Detected (%s, misp-hash-t1+opencti-hash, CLT601)" % H256
+      and any(u["fields"] == ["description", "title"] for u in r["updated"]), (a.get("title"), r["updated"]))
+
+# V9 IP, domain and feed-block alerts never ask the slot index
+reset()
+W.engine = [fw_alert("V9")]
+run()
+check("V9 no attribution lookup for non-hash alerts", W.hash_requests == [], W.hash_requests)
+
+# V10 dry run still looks the source up (read only) and writes nothing
+reset()
+W.hash_sources = {HMD5: ["opencti"]}
+W.engine = [hash_alert("V10", "ti-match-hash-md5-endpoint", HMD5)]
+r = run(dry=True)
+check("V10 dry run plans the named source, writes nothing", r["plan"]["V10"]["sources"] == ["opencti-hash"] and W.alerts == {}, r["plan"])
 
 print("\n%d checks, %d failed" % (count[0], len(fails)))
 sys.exit(1 if fails else 0)

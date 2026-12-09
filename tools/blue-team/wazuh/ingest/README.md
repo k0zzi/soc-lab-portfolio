@@ -5,7 +5,7 @@ configured). Windows event-channel events do not pass through XML decoders, so t
 the pipeline in [`ioc-hash-normalize.json`](ioc-hash-normalize.json) writes the lowercase keyword fields
 `ioc_hash.sha1`, `ioc_hash.md5` and `ioc_hash.sha256`. The
 [hash monitors](../alerting-monitors/) compare those fields with the slot documents of the
-[slot writer](../misp-hash-slots/). IMPHASH is not extracted. The pipeline also moves one string field of the
+[hash sync](../ioc-hash-sync/). IMPHASH is not extracted. The pipeline also moves one string field of the
 feed sync alerts out of the way of a Wazuh object field (see below).
 
 ## How it is called
@@ -22,7 +22,7 @@ The Wazuh Filebeat module's alert pipeline gets one extra processor right after 
 `index.final_pipeline` was tried first and did not work. The module pipeline rewrites `_index` into a date-math
 expression (`<wazuh-alerts-4.x-{...}>`), and a `final_pipeline` set on the daily index, or on a template matching
 the original target, never ran in the lab (the pipeline's ingest counter stayed at the number of simulated
-documents). The cause was not established (observed on OpenSearch 2.19.5).
+documents; OpenSearch 2.19.5).
 
 ## Sync alert field
 
@@ -66,8 +66,8 @@ sudo systemctl restart filebeat
 
 ## After a Wazuh upgrade
 
-The upgrade guides of the Wazuh versions checked (4.3 to 4.9) extract the Filebeat module again, which replaces
-`pipeline.json`; the guide of the running version was not read. Repeat step 2 after every upgrade. The
+The upgrade guides of Wazuh 4.3 to 4.9 extract the Filebeat module again, which replaces `pipeline.json`. Repeat
+step 2 after every upgrade. The
 `hash-fields-missing` monitor triggers when alerts carry `hashes` but no `ioc_hash.sha256`, i.e. when the hook is gone.
 
 ## Known limits

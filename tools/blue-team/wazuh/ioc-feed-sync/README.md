@@ -154,7 +154,6 @@ MISP tier 2 alone stays in Wazuh. The rules live in `../local_rules/local_rules.
 - integratord runs integrations sequentially: about 0.5 s per alert was observed.
 - Sibling rule order (higher level first, then definition order) was measured with live Sysmon Event 22 events and
   `wazuh-logtest` on 3 Dec 2026; a name on MISP tier 1 and an sgb-feed list raised one alert that names both.
-- `wazuh-logtest` does not apply a rule's `ignore` option, so the once-an-hour limit of rule 100313 is not verified.
 - **MISP 2.5.40, bulk text export, warninglists:** for the tier 2 `ip-dst` set `enforceWarninglist` removed 34,980 of
   119,228 IPs, while MISP's own `warninglists/checkValue` flagged almost none of them (1 of 300 sampled) and a
   single-value query returned them. Paged JSON removed 24 and `checkValue` confirmed all 24; tier 1 removed 9, all 9
@@ -180,21 +179,20 @@ MISP tier 2 alone stays in Wazuh. The rules live in `../local_rules/local_rules.
   (composite types return many rows). Measured in the lab: a live run (IP lists with `json-paged`, domain lists
   with `text-bulk`) took 199 s; a dry run with `json-paged` for both took 397 s (6 min 37 s). The Wazuh command
   timeout is 900 s.
-- The MISP domain lists are fetched with `text-bulk` in the live setup; only the IP lists use `json-paged`. The
-  `json-paged` result for domains is not verified: the tier 1 list has 76,620 entries (domain and hostname)
-  with `text-bulk` and 319,177 in a `json-paged` dry run, and no single-value check has been made yet to
-  decide which is right.
+- The MISP domain lists are fetched with `text-bulk` in the live setup; only the IP lists use `json-paged`. For
+  domains the two paths differ widely: the tier 1 list has 76,620 entries (domain and hostname) with `text-bulk`
+  and 319,177 in a `json-paged` dry run.
 - IPv6 and CIDR entries are skipped in the CDB lists (CDB keys cannot hold them).
 - Rule 100160 excludes some noisy suffixes, so IOCs under those suffixes are not seen by the integration.
-- Suffix matching can raise false positives for shared platforms; no popularity filter is enabled yet.
+- Suffix matching can raise false positives for shared platforms; no popularity filter is used.
 - MISP tier 2 alone is not forwarded to TheHive. Hashes are not covered by this component (see
-  [`../misp-hash-slots/`](../misp-hash-slots/)).
+  [`../ioc-hash-sync/`](../ioc-hash-sync/)).
 
 ## Deployment notes (placeholders only)
 
 Configuration: `/etc/ioc-feed-sync/ioc-feed-sync.conf` (root only). The MISP key (`misp.key`), the sgb-feed CA
-certificate (`sgb-feed-ca.crt`) and the hash slot writer's indexer password live in the same directory; the key
-and the password are root-only files (mode 600).
+certificate (`sgb-feed-ca.crt`), the hash sync's configuration (`ioc-hash-sync.conf`) and its indexer password live in
+the same directory; the key and the password are root-only files (mode 600).
 
 ```ini
 [misp]

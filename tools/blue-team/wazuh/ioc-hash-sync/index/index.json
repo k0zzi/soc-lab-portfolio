@@ -1,0 +1,40 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "refresh_interval": "30s"
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "type": {
+        "type": "keyword"
+      },
+      "slot": {
+        "type": "integer"
+      },
+      "count": {
+        "type": "integer"
+      },
+      "generated_at": {
+        "type": "date"
+      },
+      "window_days": {
+        "type": "integer"
+      },
+      "values": {
+        "type": "keyword",
+        "index": false,
+        "doc_values": false
+      },
+      "source": {
+        "type": "keyword"
+      },
+      "members": {
+        "type": "keyword"
+      }
+    }
+  }
+}
