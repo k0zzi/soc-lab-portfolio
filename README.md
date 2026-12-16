@@ -68,6 +68,12 @@ to show how the system was reasoned about, not just that it runs.
   query for a listed name raises a Wazuh alert whether or not the resolver blocked it. The rule level does not
   depend on the block: the Wazuh alert keeps the Sysmon query result (`0.0.0.0` when the resolver blocked the
   name), but that value is not interpreted, and the TheHive alert does not show it.
+- **Firewall panels**: an OPNsense filter log line names a rule only by its label. A script reads the rule list from
+  the OPNsense API every hour and rewrites a scripted field of the Wazuh Dashboards index pattern, so the firewall
+  panels show the rule descriptions; rules that were removed keep their last description. Two monitors send a
+  Telegram message when the job fails or stops. See
+  [tools/blue-team/wazuh/fw-rule-sync/](tools/blue-team/wazuh/fw-rule-sync/) and
+  [tools/blue-team/wazuh/alerting-monitors/](tools/blue-team/wazuh/alerting-monitors/).
 - **SOAR**: the alert layer above is the only IOC path into TheHive. The
   earlier IOC workflows, which queried MISP for every network, DNS or
   process-hash event with deduplication and fail-closed error handling, and
@@ -78,8 +84,8 @@ to show how the system was reasoned about, not just that it runs.
   unchanged.
 - **Case management**: TheHive + Cortex for incident triage.
 - **Detection-as-code**: Sigma and Wazuh rules, version-controlled,
-  scanned for secrets by gitleaks in CI on every push. The feed sync and hash sync
-  scripts, the domain matching integration, the Shuffle node code (domain workflow and alert
+  scanned for secrets by gitleaks in CI on every push. The feed sync, hash sync and firewall rule
+  name sync scripts, the domain matching integration, the Shuffle node code (domain workflow and alert
   reader) and the acceptance harness have unit tests (standard library only).
 - **Adversary emulation & detection validation**: Atomic Red Team
   techniques run against live telemetry — each result (caught, missed,
@@ -101,6 +107,7 @@ tools/
       validation/            — acceptance harness for the domain IOC rules, with tests
       alerting-monitors/     — Wazuh Alerting monitors that group IOC alarms per indicator (IP, domain, hash), plus health and heartbeat monitors
       ioc-hash-sync/         — hash indicator store (MISP, flat lists, TAXII 2.1) to indexer slot documents for terms lookups, with tests
+      fw-rule-sync/          — OPNsense rule descriptions into a Dashboards scripted field, with tests
       ingest/                — ingest pipeline that splits Sysmon hashes into typed fields, and how to hook it in
     shuffle/
       shuffle-workflows/     — exported SOAR workflows (port-scan block, Telegram alert receiver, retired per-event IOC workflows)
