@@ -668,3 +668,28 @@
     <group>misp_ioc_fw_t2,misp_ioc_fw_block,sgb_feed_ip,ioc_dir_src,</group>
   </rule>
 </group>
+
+<!-- Firewall rule label sync (fw_rule_label_sync.py): the job writes one JSON line per run. -->
+<group name="fw_rule_label_sync,">
+
+  <rule id="100400" level="0">
+    <location>^command_fw-rule-label-sync</location>
+    <match>"event": "fw-rule-sync"</match>
+    <description>Firewall rule label sync event</description>
+  </rule>
+
+  <rule id="100401" level="3">
+    <if_sid>100400</if_sid>
+    <match>"status": "updated"|"status": "unchanged"</match>
+    <description>Firewall rule label sync finished OK</description>
+    <group>fw_rule_sync_ok,</group>
+  </rule>
+
+  <rule id="100402" level="12">
+    <if_sid>100400</if_sid>
+    <match>"status": "error"</match>
+    <description>Firewall rule label sync FAILED, the stage and the reason are in full_log</description>
+    <group>fw_rule_sync_failure,</group>
+  </rule>
+
+</group>

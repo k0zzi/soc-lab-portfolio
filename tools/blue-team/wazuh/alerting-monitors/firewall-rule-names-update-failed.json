@@ -1,0 +1,121 @@
+{
+  "name": "firewall-rule-names-update-failed",
+  "type": "monitor",
+  "monitor_type": "query_level_monitor",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 5,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-alerts-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "terms": {
+                    "rule.id": [
+                      "100401",
+                      "100402"
+                    ]
+                  }
+                },
+                {
+                  "range": {
+                    "timestamp": {
+                      "gte": "now-7d"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "fail": {
+              "filter": {
+                "bool": {
+                  "filter": [
+                    {
+                      "term": {
+                        "rule.id": "100402"
+                      }
+                    },
+                    {
+                      "range": {
+                        "timestamp": {
+                          "lte": "now-70m"
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "aggregations": {
+                "last": {
+                  "max": {
+                    "field": "timestamp"
+                  }
+                }
+              }
+            },
+            "ok": {
+              "filter": {
+                "term": {
+                  "rule.id": "100401"
+                }
+              },
+              "aggregations": {
+                "last": {
+                  "max": {
+                    "field": "timestamp"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "query_level_trigger": {
+        "name": "Firewall rule names update failed",
+        "severity": "2",
+        "condition": {
+          "script": {
+            "source": "def a = ctx.results[0].aggregations; if (a == null) { return false; } def f = a.fail.last.value; def s = a.ok.last.value; return f != null && (s == null || s < f);",
+            "lang": "painless"
+          }
+        },
+        "actions": [
+          {
+            "name": "telegram notify",
+            "destination_id": "<NOTIFICATION_CHANNEL_ID>",
+            "message_template": {
+              "source": "{\n  \"chat_id\": \"<CHAT_ID>\",\n  \"parse_mode\": \"HTML\",\n  \"text\": \"🔴 <b>SOC Infrastructure ALERT</b>\\n<b>Firewall rule names update failed</b>\\n<b>Component:</b> Wazuh manager (fw_rule_label_sync)\\n\\nThe last run failed and no run has succeeded since. Dashboards keep the last known names; new OPNsense rules show up as raw ids.\\n\\n<b>Check:</b> the FAILED alert (rule 100402) in Wazuh shows the stage and the reason.\\n<b>Time (UTC):</b> {{ctx.periodEnd}}\\n<i>Monitor: {{ctx.monitor.name}}</i>\"\n}",
+              "lang": "mustache"
+            },
+            "throttle_enabled": true,
+            "throttle": {
+              "value": 60,
+              "unit": "MINUTES"
+            },
+            "subject_template": {
+              "source": "Alerting Notification action",
+              "lang": "mustache"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

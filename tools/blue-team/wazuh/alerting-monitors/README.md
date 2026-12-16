@@ -1,7 +1,8 @@
 # Wazuh Alerting monitors for IOC alerts
 
 Nine bucket-level monitors over `wazuh-alerts-*` (six for IP addresses and domains, three for file hashes)
-and seven query-level monitors (a hash health check, the reader heartbeat and five pipeline health monitors). Each bucket-level monitor groups the alarms of the last
+and nine query-level monitors (a hash health check, the reader heartbeat, five pipeline health monitors and two
+firewall rule name monitors). Each bucket-level monitor groups the alarms of the last
 5 days by **indicator** and keeps the count, first/last seen and value lists in the Alerting
 plugin's own alert (state `ACTIVE`, `ACKNOWLEDGED`, `COMPLETED`). The bucket-level monitors send no notifications
 (`actions` is empty); the alerts are read through the Alerting API by the
@@ -43,6 +44,8 @@ monitors compare against slot documents. The health monitors are named after the
 | `hash-list-update-failed.json` | query-level, rules 100341 and 100343 (success) and 100342 (failure), per hash source, see below | n/a | n/a | A real failure of the earlier single-source version raised an alert and a Telegram message; the per-source version: dry run against real records and notification test |
 | `hash-list-near-capacity.json` | query-level, rule 100343 (a hash type at or above 90 % of its slots, or values evicted), see below | n/a | n/a | Dry run and notification test |
 | `alerts-not-saved.json` | query-level, rule 100350, see below | n/a | n/a | Live, with a synthetic log line: the alert fired, the repeat was held by the throttle and the alert closed on its own |
+| `firewall-rule-names-update-failed.json` | query-level, rules 100401 (success) and 100402 (failure), see below | n/a | n/a | Saved monitor read back, dry run and notification test |
+| `firewall-rule-names-not-updating.json` | query-level, rule 100401 (no success for 3 hours), see below | n/a | n/a | Saved monitor read back, dry run and notification test |
 
 ## Behaviour
 
@@ -185,9 +188,25 @@ placeholders, `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
 These monitors read alerts that travel through the same Filebeat and indexer path they watch: if Filebeat or the indexer
 stops completely, they stay silent, like the heartbeat monitor.
 
+## Firewall rule name monitors
+
+Two query-level monitors (severity 2, every 5 minutes) watch [`fw_rule_label_sync.py`](../fw-rule-sync/), the job that
+keeps the rule names of the firewall panels current. They read its alerts in `wazuh-alerts-*` (rule 100401 on success,
+rule 100402 on failure) and post to the same Notifications channel as the other health monitors; each file carries the
+same two placeholders, `<CHAT_ID>` and `<NOTIFICATION_CHANNEL_ID>`.
+
+* `firewall-rule-names-update-failed.json`: looks at the last 7 days and triggers when a failure (rule 100402) older
+  than 70 minutes has no success after it. The job runs every hour, so the 70 minutes give the next run time to
+  succeed before anyone is notified. Throttle 60 minutes.
+* `firewall-rule-names-not-updating.json`: triggers when no success (rule 100401) was written in the last 3 hours
+  while the manager itself (agent `000`) has an alert that is 2 to 3 hours old, which means the manager has been up for
+  more than 2 hours. It catches the job not running at all (a removed command module, a stopped manager service),
+  which writes no failure for the first monitor to see, and it stays quiet in the first hours after the manager
+  starts. Throttle 60 minutes.
+
 ## Message format
 
-The seven health monitors share one message layout, so that a Telegram message can be read at a glance: a status line
+The nine health monitors share one message layout, so that a Telegram message can be read at a glance: a status line
 (`🔴 SOC Infrastructure ALERT`, or `🟡 SOC Infrastructure WARNING` for `feed-file-unconfigured` and
 `hash-list-near-capacity`, which ask for a decision rather than reporting a fault), a bold title saying what is wrong, a `Component:` line saying where, one or
 two lines on the effect, a `Check:` (or `Fix:`) line, the period end in UTC and the monitor name. The body sets
@@ -210,7 +229,7 @@ POST _plugins/_alerting/monitors
 ```
 
 Test a monitor without keeping it: `POST _plugins/_alerting/monitors/_execute?dryrun=true` with the
-same body. The heartbeat monitor also needs its index, role and Notifications channel first (see the reader's README); the five pipeline health monitors need the same channel. Reading the alerts requires the reserved `alerting_read_access` role (alerts get, monitor
+same body. The heartbeat monitor also needs its index, role and Notifications channel first (see the reader's README); the pipeline health monitors and the firewall rule name monitors need the same channel. Reading the alerts requires the reserved `alerting_read_access` role (alerts get, monitor
 get/search, findings get); map it to the read-only user the reader uses.
 
 To rename an existing monitor, `PUT _plugins/_alerting/monitors/<id>` with the full body and the new `name`; keeping the
@@ -222,5 +241,5 @@ them by monitor name must accept both names until they close.
 Monitor and alert ids are assigned by your indexer and are not part of these files. Wazuh 4.14 ships
 no default notification channels (Notifications, Channels: 0 on the lab), and in a limited test (two
 template paths) a monitor action template resolved the bucket key but not the bucket's counts or value
-lists, which is why the alerts are read through the API instead of being pushed. The lab later created one custom webhook channel (Telegram) for the heartbeat monitor, and the pipeline health monitors use the same channel; the bucket-level
+lists, which is why the alerts are read through the API instead of being pushed. The lab later created one custom webhook channel (Telegram) for the heartbeat monitor, and the pipeline health monitors and the firewall rule name monitors use the same channel; the bucket-level
 monitors still send nothing.
